@@ -73,36 +73,36 @@ void Server::handleClient(int client_fd) {
     HttpRequest parsed_request = parsedRequest(request);
 
     if (!parsed_request.valid) {
-    HttpResponse response;
+        HttpResponse response;
 
-    if (parsed_request.unsupported_method) { //for unsupported HTTP methods
-        response.status_code = 405;
-        response.status_message = "Method Not Allowed";
-        response.body = "Method Not Allowed";
-    } else { //for invalid HTTP version or malformed requests
-        response.status_code = 400;
-        response.status_message = "Bad Request";
-        response.body = "Bad Request";
+        if (parsed_request.unsupported_method) { //for unsupported HTTP methods
+            response.status_code = 405;
+            response.status_message = "Method Not Allowed";
+            response.body = "Method Not Allowed";
+        } else { //for invalid HTTP version or malformed requests
+            response.status_code = 400;
+            response.status_message = "Bad Request";
+            response.body = "Bad Request";
+        }
+
+        sendAll(client_fd, response.toString());
+        return;
     }
-
-    sendAll(client_fd, response.toString());
-    return;
-}
 
     std::cout << "Method: " << parsed_request.method << '\n';
     std::cout << "Path: " << parsed_request.path << '\n';
     std::cout << "Version: " << parsed_request.version << '\n';
 
     for (const auto& [key, value] : parsed_request.headers) {
-                std::cout << key << " = " << value << '\n';
+        std::cout << key << " = " << value << '\n';
     }
 
     size_t header_end = request.find("\r\n\r\n");
     size_t body_start = header_end + 4;
 
-    std::string body = request.substr(body_start);
+    parsed_request.body = request.substr(body_start);
 
-    std::cout<<"Request Body: "<<body<<'\n';
+    std::cout<<"Request Body: "<<parsed_request.body<<'\n';
 
     HttpResponse response = router.route(parsed_request);
 

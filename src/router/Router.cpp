@@ -1,24 +1,6 @@
 #include "router/Router.hpp"
 
-Router::Router() { //registers the routes
-    registerRoute("GET", "/", [](const HttpRequest& request) {
-        HttpResponse response;
-        response.body = "Welcome to my C++ server!";
-        return response;
-    });
-
-    registerRoute("GET", "/hello", [](const HttpRequest& request) {
-        HttpResponse response;
-        response.body = "Hello there!";
-        return response;
-    });
-
-    registerRoute("POST", "/hello", [](const HttpRequest& request) {
-        HttpResponse response;
-        response.body = "POST Request received!";
-        return response;
-    });
-}
+Router::Router() {}
 
 HttpResponse Router::route(const HttpRequest& request) { //searches for a matching route and executes its handler
     std::string key = request.method+" "+request.path; //Construct the key eg: "GET /hello"

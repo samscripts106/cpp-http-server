@@ -31,7 +31,7 @@ int main(){
 
     server.registerRoute("POST", "/hello", [](const HttpRequest& request) {
         HttpResponse response;
-        response.body = "POST Request received!";
+        response.body = "Received: " + request.body;
         return response;
     });
 
