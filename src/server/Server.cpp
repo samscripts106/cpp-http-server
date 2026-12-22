@@ -1,5 +1,4 @@
 #include "server/Server.hpp"
-
 #include "http/HttpRequest.hpp"
 #include "http/HttpParser.hpp"
 #include "http/HttpResponse.hpp"
@@ -9,6 +8,82 @@
 #include <string>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <charconv>
+#include <algorithm>
+#include <cctype>
+
+//RELIABLE CONTENT-LENGTH EXTRACTION
+bool extractContentLength(
+    const std::string& request,
+    size_t header_end,
+    size_t& content_length
+){
+    content_length = 0; //Default body size is zero if Content-Length is absent
+    bool found = false; //Tracks whether we've already encopuntered Content-Length
+
+    size_t request_line_end = request.find("\r\n");
+
+    // Ensure the request line exists and ends before the header section
+    if (request_line_end == std::string::npos ||
+        request_line_end >= header_end) {
+        return false;
+    }
+
+    size_t line_start = request_line_end + 2;
+
+    while(line_start < header_end){
+        size_t line_end = request.find("\r\n", line_start); //Find the end of the current header line 
+
+        if(line_end == std::string::npos || line_end > header_end) line_end = header_end;
+
+        std::string line = request.substr(
+            line_start,
+            line_end - line_start
+        );
+
+        size_t colon = line.find(':');
+
+        if (colon == std::string::npos) return false;
+
+        std::string key = line.substr(0,colon);
+
+        std::transform(key.begin(), key.end(), key.begin(),
+            [](unsigned char c){
+                return std::tolower(c);
+            }
+        ); //Normalize the name to lowercase because HTTP header names are case-insensitive 
+
+        if (key == "content-length"){
+            if (found) return false;
+
+            std::string value = line.substr(colon+1);
+
+            size_t start = value.find_first_not_of(" \t");
+            size_t end = value.find_last_not_of(" \t");
+
+            if (start == std::string::npos) return false;
+
+            value = value.substr(start,end-start+1);
+
+            size_t parsed_length = 0;
+
+            auto result = std::from_chars(
+                value.data(),
+                value.data() + value.size(),
+                parsed_length
+            );
+
+            if (result.ec != std::errc{} || result.ptr != value.data() + value.size()) return false;
+
+            if (parsed_length > 1024*1024) return false; //Reject request bodies larger than 1MB
+
+            content_length = parsed_length;
+            found = true;
+        }
+        line_start = line_end+2; //Move to the next header line
+    }
+    return true;
+}
 
 //COMMUNICATES WITH THE PARTICULAR CLIENT
 void Server::handleClient(int client_fd) {
@@ -92,6 +167,7 @@ void Server::start(){
     close(server_fd);
 }
 
+//RECEIVING DATA FROM CLIENT
 std::string Server::readRequest(int client_fd){
     std::string request;
     char buffer[1024];
@@ -110,20 +186,11 @@ std::string Server::readRequest(int client_fd){
     }
 
     //Phase-2: Determine expected request size
-    size_t content_length_pos = request.find("Content-Length:");
-
     size_t content_length = 0;
 
-    if(content_length_pos != std::string::npos){
-        size_t value_start = content_length_pos + 15;
-        size_t value_end = request.find("\r\n", value_start);
-
-        std::string value = request.substr(
-            value_start,
-            value_end - value_start
-        );
-
-        content_length = std::stoul(value);
+    if(!extractContentLength(request, header_end, content_length)){
+        std::cerr << "Invalid Content-Length header\n";
+        return "";
     }
 
     //Phase-3: Receive remaining body
@@ -140,10 +207,12 @@ std::string Server::readRequest(int client_fd){
     return request;
 }
 
-void Server::registerRoute(const std::string& method, const std::string& path, Router::Handler handler){ //Receives method, path and handler
+//RECEIVES METHOD, PATH & HANDLER
+void Server::registerRoute(const std::string& method, const std::string& path, Router::Handler handler){
     router.registerRoute(method, path, handler); //Constructs the "GET/Hello" & the router stores the handler in the unordred_map
 }
 
+//SENDING THE RESPONSE TO THE CLIENT
 bool Server::sendAll(int client_fd, const std::string& data){
     size_t total_sent = 0;
 
