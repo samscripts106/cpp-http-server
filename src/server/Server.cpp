@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <cctype>
 
+constexpr size_t MAX_HEADER_SIZE = 16 * 1024; // 16KB header limit 
+
 //RELIABLE CONTENT-LENGTH EXTRACTION
 bool extractContentLength(
     const std::string& request,
@@ -53,6 +55,13 @@ bool extractContentLength(
             }
         ); //Normalize the name to lowercase because HTTP header names are case-insensitive 
 
+        //Reject Transfer-Encoding becuase chunked decoding is not implemented yet
+        if(key == "transfer-encoding"){
+            std::cerr << "Transfer-Encoding is not supported\n";
+            return false;
+        }
+
+        //Extract content-length
         if (key == "content-length"){
             if (found) return false;
 
@@ -182,14 +191,27 @@ std::string Server::readRequest(int client_fd){
 
         request.append(buffer, bytes_received);
 
+        //Search for the end of the HTTP headers section
         header_end = request.find("\r\n\r\n");
+
+        //Reject headers that exceed our configured size limit
+        if(header_end == std::string::npos && request.size()>MAX_HEADER_SIZE){
+            std::cerr << "HTTP headers exceed maximum allowed size\n";
+            return "";
+        }
+
+        //Also reject if the header terminator itself is beyond the limit
+        if(header_end != std::string::npos && header_end+4 > MAX_HEADER_SIZE){
+            std::cerr << "HTTP headers exceed maximum allowed size";
+            return "";
+        }
     }
 
     //Phase-2: Determine expected request size
     size_t content_length = 0;
 
     if(!extractContentLength(request, header_end, content_length)){
-        std::cerr << "Invalid Content-Length header\n";
+        std::cerr << "Invalid or unsupported request framing\n";
         return "";
     }
 
