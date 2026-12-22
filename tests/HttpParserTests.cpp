@@ -2,6 +2,8 @@
 #include <gtest/gtest.h>
 #include "http/HttpParser.hpp"
 
+#include <string>
+
 // Test 1: Valid HTTP GET request
 TEST(HttpParserTests, ParsesValidGetRequest) {
     std::string rawRequest =
@@ -84,11 +86,8 @@ TEST(HttpParserTests, AcceptsValidContentLength) {
     std::string status_message;
 
     bool result = extractContentLength(
-        request,
-        request.find("\r\n\r\n"),
-        content_length,
-        status_code,
-        status_message
+        request, request.find("\r\n\r\n"),
+        content_length, status_code, status_message
     );
 
     EXPECT_TRUE(result);
@@ -110,11 +109,8 @@ TEST(HttpParserTests, RejectsDuplicateContentLength) {
     std::string status_message;
 
     bool result = extractContentLength(
-        request,
-        request.find("\r\n\r\n"),
-        content_length,
-        status_code,
-        status_message
+        request, request.find("\r\n\r\n"),
+        content_length, status_code, status_message
     );
 
     EXPECT_FALSE(result);
@@ -134,11 +130,8 @@ TEST(HttpParserTests, RejectsInvalidContentLength) {
     std::string status_message;
 
     bool result = extractContentLength(
-        request,
-        request.find("\r\n\r\n"),
-        content_length,
-        status_code,
-        status_message
+        request, request.find("\r\n\r\n"),
+        content_length, status_code, status_message
     );
 
     EXPECT_FALSE(result);
@@ -158,11 +151,8 @@ TEST(HttpParserTests, RejectsOversizedContentLength) {
     std::string status_message;
 
     bool result = extractContentLength(
-        request,
-        request.find("\r\n\r\n"),
-        content_length,
-        status_code,
-        status_message
+        request, request.find("\r\n\r\n"),
+        content_length, status_code, status_message
     );
 
     EXPECT_FALSE(result);
@@ -182,13 +172,96 @@ TEST(HttpParserTests, RejectsTransferEncoding) {
     std::string status_message;
 
     bool result = extractContentLength(
-        request,
-        request.find("\r\n\r\n"),
-        content_length,
-        status_code,
-        status_message
+        request, request.find("\r\n\r\n"),
+        content_length, status_code, status_message
     );
 
     EXPECT_FALSE(result);
     EXPECT_EQ(status_code, 501);
+}
+
+// Test 11: Reject malformed header without colon
+TEST(HttpParserTests, RejectsMalformedHeader) {
+    std::string rawRequest =
+        "GET / HTTP/1.1\r\n"
+        "Host localhost\r\n"
+        "\r\n";
+
+    HttpRequest request = parsedRequest(rawRequest);
+
+    EXPECT_FALSE(request.valid);
+}
+
+// Test 12: Reject empty header name
+TEST(HttpParserTests, RejectsEmptyHeaderName) {
+    std::string rawRequest =
+        "GET / HTTP/1.1\r\n"
+        ": localhost\r\n"
+        "\r\n";
+
+    HttpRequest request = parsedRequest(rawRequest);
+
+    EXPECT_FALSE(request.valid);
+}
+
+// Test 13: Reject whitespace before header colon
+TEST(HttpParserTests, RejectsWhitespaceBeforeHeaderColon) {
+    std::string request =
+        "POST /hello HTTP/1.1\r\n"
+        "Host : localhost\r\n"
+        "\r\n";
+
+    size_t content_length = 0;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = extractContentLength(
+        request, request.find("\r\n\r\n"),
+        content_length, status_code, status_message
+    );
+
+    EXPECT_FALSE(result);
+    EXPECT_EQ(status_code, 400);
+}
+
+// Test 14: Accept zero Content-Length
+TEST(HttpParserTests, AcceptsZeroContentLength) {
+    std::string request =
+        "POST /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Content-Length: 0\r\n"
+        "\r\n";
+
+    size_t content_length = 0;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = extractContentLength(
+        request, request.find("\r\n\r\n"),
+        content_length, status_code, status_message
+    );
+
+    EXPECT_TRUE(result);
+    EXPECT_EQ(content_length, 0);
+}
+
+// Test 15: Reject empty Content-Length
+TEST(HttpParserTests, RejectsEmptyContentLength) {
+    std::string request =
+        "POST /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Content-Length:\r\n"
+        "\r\n";
+
+    size_t content_length = 0;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = extractContentLength(
+        request, request.find("\r\n\r\n"),
+        content_length, status_code, status_message
+    );
+
+    EXPECT_FALSE(result);
+    EXPECT_EQ(status_code, 400);
 }
