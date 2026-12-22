@@ -357,7 +357,13 @@ bool Server::sendAll(int client_fd, const std::string& data){
     while(total_sent < data.size()){
         ssize_t bytes_sent = send(client_fd, data.c_str() + total_sent, data.size() - total_sent, 0);
 
-        if(bytes_sent <= 0) return false;
+        if(bytes_sent == -1){
+            if(errno == EINTR) continue; //Retry because send() was interrupted
+            perror("send");
+            return false; //Handle timeout or other socket errors
+        }
+
+        if(bytes_sent == 0) return false; //No progress
 
         total_sent += bytes_sent;
     }
