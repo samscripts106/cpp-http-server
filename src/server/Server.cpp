@@ -11,6 +11,8 @@
 #include <charconv>
 #include <algorithm>
 #include <cctype>
+#include <sys/time.h>
+#include <cerrno>
 
 constexpr size_t MAX_HEADER_SIZE = 16 * 1024; // 16KB header limit 
 
@@ -123,6 +125,23 @@ bool extractContentLength(
 void Server::handleClient(int client_fd) {
     int option = 1;
 
+    //Configure receive and send timeouts for this client socket
+    timeval timeout{};
+    timeout.tv_sec = 5; //Maximum blocking time: 5 seconds
+    timeout.tv_usec = 0;
+
+    //SO_RCVTIMEO limits how long a blocking recv() waits for data
+    if (setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == -1){
+        perror("setsockopt SO_RCVTIMEO");
+        return;
+    }
+
+    //SO_SNDTIMEO limits how long a blocking send() waits to make progress
+    if (setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) == -1){
+        perror("setsockopt SO_SNDTIMEO");
+        return;
+    }
+
     //SO_NOSIGPIPE prevents unexpected killing of the server when any client disconnects
     if (setsockopt(client_fd, SOL_SOCKET, SO_NOSIGPIPE, &option, sizeof(option)) == -1) {
         perror("setsockopt SO_NOSIGPIPE");
@@ -228,7 +247,29 @@ RequestReadResult Server::readRequest(int client_fd){
     while(header_end == std::string::npos){
         ssize_t bytes_received = recv(client_fd, buffer, sizeof(buffer), 0);
 
-        if(bytes_received<=0) return result;
+        if(bytes_received == -1){
+            if(errno == EINTR) continue; //Retry becase the system call was interrupted
+
+            if(errno == EAGAIN || errno == EWOULDBLOCK){ //Receive timeout expired
+                result.status_code = 408;
+                result.status_message = "Request Timeout";
+                return result;
+            }
+
+            perror("recv");
+            result.status_code = 400;
+            result.status_message = "Bad Request";
+            return result;
+        }
+
+        if(bytes_received == 0){
+            //Client disconnected before completing the HTTP headers
+            if(!request.empty()){
+                result.status_code = 400;
+                result.status_message = "Bad Request";
+            }
+            return result;
+        }
 
         request.append(buffer, bytes_received);
 
@@ -273,9 +314,31 @@ RequestReadResult Server::readRequest(int client_fd){
     size_t expected_size = body_start + content_length;
     
     while (request.size() < expected_size){
-        size_t bytes_received = recv(client_fd, buffer, sizeof(buffer), 0);
+        ssize_t bytes_received = recv(client_fd, buffer, sizeof(buffer), 0);
 
-        if(bytes_received<=0) return result;
+        if(bytes_received == -1){
+            if(errno == EINTR) continue; //Retry becase the system call was interrupted
+
+            if(errno == EAGAIN || errno == EWOULDBLOCK){ //Receive timeout expired
+                result.status_code = 408;
+                result.status_message = "Request Timeout";
+                return result;
+            }
+
+            perror("recv");
+            result.status_code = 400;
+            result.status_message = "Bad Request";
+            return result;
+        }
+
+        if(bytes_received == 0){
+            //Client disconnected before completing the HTTP headers
+            if(!request.empty()){
+                result.status_code = 400;
+                result.status_message = "Bad Request";
+            }
+            return result;
+        }
 
         request.append(buffer, bytes_received);
     }
