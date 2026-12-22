@@ -2,6 +2,13 @@
 #include <string>
 #include "router/Router.hpp"
 
+struct RequestReadResult{
+    std::string request; //Complete raw HTTP req
+    size_t content_length = 0; //Exact validated body length
+    int status_code = 0; //0 means successfull reception
+    std::string status_message; //HTTP reason phrase for an error 
+};
+
 class Server{
 public:
     void start(); //manages the server life cycle
@@ -10,7 +17,7 @@ public:
 private:
     int createSocket();
     void handleClient(int client_fd);
-    std::string readRequest(int client_fd);
+    RequestReadResult readRequest(int client_fd);
     Router router;
     bool sendAll (int client_fd, const std::string& data);
 };

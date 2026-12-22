@@ -18,7 +18,8 @@ constexpr size_t MAX_HEADER_SIZE = 16 * 1024; // 16KB header limit
 bool extractContentLength(
     const std::string& request,
     size_t header_end,
-    size_t& content_length
+    size_t& content_length,
+    RequestReadResult& result
 ){
     content_length = 0; //Default body size is zero if Content-Length is absent
     bool found = false; //Tracks whether we've already encopuntered Content-Length
@@ -28,6 +29,8 @@ bool extractContentLength(
     // Ensure the request line exists and ends before the header section
     if (request_line_end == std::string::npos ||
         request_line_end >= header_end) {
+        result.status_code = 400;
+        result.status_message = "Bad Request";
         return false;
     }
 
@@ -45,7 +48,11 @@ bool extractContentLength(
 
         size_t colon = line.find(':');
 
-        if (colon == std::string::npos) return false;
+        if (colon == std::string::npos){
+            result.status_code = 400;
+            result.status_message = "Bad Request";
+            return false;
+        }
 
         std::string key = line.substr(0,colon);
 
@@ -57,36 +64,54 @@ bool extractContentLength(
 
         //Reject Transfer-Encoding becuase chunked decoding is not implemented yet
         if(key == "transfer-encoding"){
-            std::cerr << "Transfer-Encoding is not supported\n";
+            result.status_code = 501;
+            result.status_message = "Not Implemented";
             return false;
         }
 
         //Extract content-length
         if (key == "content-length"){
-            if (found) return false;
+            if (found){
+                result.status_code = 400;
+                result.status_message = "Bad Request";
+                return false;
+            }
 
             std::string value = line.substr(colon+1);
 
             size_t start = value.find_first_not_of(" \t");
             size_t end = value.find_last_not_of(" \t");
 
-            if (start == std::string::npos) return false;
+            if (start == std::string::npos){
+                result.status_code = 400;
+                result.status_message = "Bad Request";
+                return false;
+            }
 
             value = value.substr(start,end-start+1);
 
             size_t parsed_length = 0;
 
-            auto result = std::from_chars(
+            auto parse_result = std::from_chars(
                 value.data(),
                 value.data() + value.size(),
                 parsed_length
             );
 
-            if (result.ec != std::errc{} || result.ptr != value.data() + value.size()) return false;
+            if (parse_result.ec != std::errc{} || parse_result.ptr != value.data() + value.size()){
+                result.status_code = 400;
+                result.status_message = "Bad Request";
+                return false;
+            }
 
-            if (parsed_length > 1024*1024) return false; //Reject request bodies larger than 1MB
+            if (parsed_length > 1024*1024){
+                result.status_code = 413;
+                result.status_message = "Content Too Large";
+                return false;
+            } //Reject request bodies larger than 1MB
 
             content_length = parsed_length;
+            result.content_length = parsed_length;
             found = true;
         }
         line_start = line_end+2; //Move to the next header line
@@ -104,12 +129,27 @@ void Server::handleClient(int client_fd) {
         return;
     }
 
-    std::string request = readRequest(client_fd);
+   RequestReadResult read_result = readRequest(client_fd);
 
-    if (request.empty()) {
+    //If request reception failed due to a known HTTP error
+    if(read_result.status_code != 0){
+        HttpResponse error_response;
+
+        error_response.status_code = read_result.status_code;
+        error_response.status_message = read_result.status_message;
+        error_response.body = read_result.status_message;
+
+        sendAll(client_fd, error_response.toString());
+        return;
+    }
+
+    //No complete request was received 
+    if(read_result.request.empty()){
         std::cerr << "Failed to receive request\n";
         return;
     }
+
+    std::string& request = read_result.request;
 
     HttpRequest parsed_request = parsedRequest(request);
 
@@ -141,7 +181,7 @@ void Server::handleClient(int client_fd) {
     size_t header_end = request.find("\r\n\r\n");
     size_t body_start = header_end + 4;
 
-    parsed_request.body = request.substr(body_start);
+    parsed_request.body = request.substr(body_start, read_result.content_length);
 
     std::cout<<"Request Body: "<<parsed_request.body<<'\n';
 
@@ -177,8 +217,9 @@ void Server::start(){
 }
 
 //RECEIVING DATA FROM CLIENT
-std::string Server::readRequest(int client_fd){
-    std::string request;
+RequestReadResult Server::readRequest(int client_fd){
+    RequestReadResult result;
+    std::string& request = result.request;
     char buffer[1024];
 
     //Phase-1: Receive HTTP headers
@@ -187,7 +228,7 @@ std::string Server::readRequest(int client_fd){
     while(header_end == std::string::npos){
         ssize_t bytes_received = recv(client_fd, buffer, sizeof(buffer), 0);
 
-        if(bytes_received<=0) return "";
+        if(bytes_received<=0) return result;
 
         request.append(buffer, bytes_received);
 
@@ -197,36 +238,48 @@ std::string Server::readRequest(int client_fd){
         //Reject headers that exceed our configured size limit
         if(header_end == std::string::npos && request.size()>MAX_HEADER_SIZE){
             std::cerr << "HTTP headers exceed maximum allowed size\n";
-            return "";
+            result.status_code = 431;
+            result.status_message = "Request Header Fields Too Large";
+            return result;
         }
 
         //Also reject if the header terminator itself is beyond the limit
         if(header_end != std::string::npos && header_end+4 > MAX_HEADER_SIZE){
-            std::cerr << "HTTP headers exceed maximum allowed size";
-            return "";
+            std::cerr << "HTTP headers exceed maximum allowed size\n";
+            result.status_code = 431;
+            result.status_message = "Request Header Fields Too Large";
+            return result;
         }
     }
 
     //Phase-2: Determine expected request size
     size_t content_length = 0;
 
-    if(!extractContentLength(request, header_end, content_length)){
+    if(!extractContentLength(request, header_end, content_length, result)){
         std::cerr << "Invalid or unsupported request framing\n";
-        return "";
+        return result;
     }
 
     //Phase-3: Receive remaining body
     size_t body_start = header_end + 4;
+
+    //Prevent integer overflow when calculating the expected request size
+    if(content_length > request.max_size()-body_start){
+        result.status_code = 400;
+        result.status_message = "Bad Request";
+        return result;
+    }
+
     size_t expected_size = body_start + content_length;
     
     while (request.size() < expected_size){
         size_t bytes_received = recv(client_fd, buffer, sizeof(buffer), 0);
 
-        if(bytes_received<=0) return "";
+        if(bytes_received<=0) return result;
 
         request.append(buffer, bytes_received);
     }
-    return request;
+    return result;
 }
 
 //RECEIVES METHOD, PATH & HANDLER
