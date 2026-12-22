@@ -13,6 +13,7 @@
 #include <cctype>
 #include <sys/time.h>
 #include <cerrno>
+#include <chrono>
 
 constexpr size_t MAX_HEADER_SIZE = 16 * 1024; // 16KB header limit 
 
@@ -244,7 +245,32 @@ RequestReadResult Server::readRequest(int client_fd){
     //Phase-1: Receive HTTP headers
     size_t header_end = std::string::npos;
 
+    //The entire request (headers + body) must arrive within 10 seconds
+    const auto request_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+
     while(header_end == std::string::npos){
+        //Calculate how much time remains before the total request deadline
+        auto remaining = request_deadline - std::chrono::steady_clock::now();
+
+        if(remaining <= std::chrono::steady_clock::duration::zero()){
+            result.status_code = 408;
+            result.status_message = "Request Timeout";
+            return result;
+        }
+
+        //Convert the remaining duration into the timeval format use by SO_RCVTIMEO
+        auto remaining_us = std::chrono::ceil<std::chrono::microseconds>(remaining).count();
+
+        timeval timeout{};
+        timeout.tv_sec = remaining_us / 1'000'000;
+        timeout.tv_usec = remaining_us % 1'000'000;
+
+        // Make this recv() wait only for the time remaining in the total deadline.
+        if (setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == -1) {
+            perror("setsockopt SO_RCVTIMEO");
+            return result;
+        }
+
         ssize_t bytes_received = recv(client_fd, buffer, sizeof(buffer), 0);
 
         if(bytes_received == -1){
@@ -314,6 +340,28 @@ RequestReadResult Server::readRequest(int client_fd){
     size_t expected_size = body_start + content_length;
     
     while (request.size() < expected_size){
+        //Calculate how much time remains before the total request deadline
+        auto remaining = request_deadline - std::chrono::steady_clock::now();
+
+        if(remaining <= std::chrono::steady_clock::duration::zero()){
+            result.status_code = 408;
+            result.status_message = "Request Timeout";
+            return result;
+        }
+
+        //Convert the remaining duration into the timeval format use by SO_RCVTIMEO
+        auto remaining_us = std::chrono::ceil<std::chrono::microseconds>(remaining).count();
+
+        timeval timeout{};
+        timeout.tv_sec = remaining_us / 1'000'000;
+        timeout.tv_usec = remaining_us % 1'000'000;
+
+        // Make this recv() wait only for the time remaining in the total deadline.
+        if (setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == -1) {
+            perror("setsockopt SO_RCVTIMEO");
+            return result;
+        }
+
         ssize_t bytes_received = recv(client_fd, buffer, sizeof(buffer), 0);
 
         if(bytes_received == -1){
