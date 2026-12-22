@@ -1,3 +1,4 @@
+
 cmake_minimum_required(VERSION 3.20)
 
 project(cpp_http_server LANGUAGES CXX)
@@ -6,6 +7,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# Main HTTP server executable
 add_executable(http_server
     src/main.cpp
     src/http/HttpParser.cpp
@@ -16,3 +18,29 @@ add_executable(http_server
 )
 
 target_include_directories(http_server PRIVATE include)
+
+# Download and configure GoogleTest
+include(FetchContent)
+
+FetchContent_Declare(
+    googletest
+    URL https://github.com/google/googletest/archive/refs/tags/v1.15.2.zip
+)
+
+FetchContent_MakeAvailable(googletest)
+
+# Enable CTest
+enable_testing()
+
+# HTTP parser unit tests
+add_executable(parser_tests
+    tests/HttpParserTests.cpp
+    src/http/HttpParser.cpp
+)
+
+target_include_directories(parser_tests PRIVATE include)
+
+target_link_libraries(parser_tests PRIVATE GTest::gtest_main)
+
+include(GoogleTest)
+gtest_discover_tests(parser_tests)

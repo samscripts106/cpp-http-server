@@ -1,0 +1,194 @@
+
+#include <gtest/gtest.h>
+#include "http/HttpParser.hpp"
+
+// Test 1: Valid HTTP GET request
+TEST(HttpParserTests, ParsesValidGetRequest) {
+    std::string rawRequest =
+        "GET / HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "\r\n";
+
+    HttpRequest request = parsedRequest(rawRequest);
+
+    EXPECT_TRUE(request.valid);
+    EXPECT_EQ(request.method, "GET");
+    EXPECT_EQ(request.path, "/");
+    EXPECT_EQ(request.version, "HTTP/1.1");
+}
+
+// Test 2: Valid HTTP POST request
+TEST(HttpParserTests, ParsesValidPostRequest) {
+    std::string rawRequest =
+        "POST /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Content-Length: 5\r\n"
+        "\r\n"
+        "Hello";
+
+    HttpRequest request = parsedRequest(rawRequest);
+
+    EXPECT_TRUE(request.valid);
+    EXPECT_EQ(request.method, "POST");
+    EXPECT_EQ(request.path, "/hello");
+}
+
+// Test 3: Reject invalid request line
+TEST(HttpParserTests, RejectsInvalidRequestLine) {
+    std::string rawRequest =
+        "GET\r\n"
+        "Host: localhost\r\n"
+        "\r\n";
+
+    HttpRequest request = parsedRequest(rawRequest);
+
+    EXPECT_FALSE(request.valid);
+}
+
+// Test 4: Reject unsupported HTTP version
+TEST(HttpParserTests, RejectsUnsupportedHttpVersion) {
+    std::string rawRequest =
+        "GET / HTTP/1.0\r\n"
+        "Host: localhost\r\n"
+        "\r\n";
+
+    HttpRequest request = parsedRequest(rawRequest);
+
+    EXPECT_FALSE(request.valid);
+}
+
+// Test 5: Reject unsupported HTTP method
+TEST(HttpParserTests, RejectsUnsupportedMethod) {
+    std::string rawRequest =
+        "DELETE / HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "\r\n";
+
+    HttpRequest request = parsedRequest(rawRequest);
+
+    EXPECT_FALSE(request.valid);
+    EXPECT_TRUE(request.unsupported_method);
+}
+
+// Test 6: Accept valid Content-Length
+TEST(HttpParserTests, AcceptsValidContentLength) {
+    std::string request =
+        "POST /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Content-Length: 5\r\n"
+        "\r\n"
+        "Hello";
+
+    size_t content_length = 0;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = extractContentLength(
+        request,
+        request.find("\r\n\r\n"),
+        content_length,
+        status_code,
+        status_message
+    );
+
+    EXPECT_TRUE(result);
+    EXPECT_EQ(content_length, 5);
+    EXPECT_EQ(status_code, 0);
+}
+
+// Test 7: Reject duplicate Content-Length
+TEST(HttpParserTests, RejectsDuplicateContentLength) {
+    std::string request =
+        "POST /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Content-Length: 5\r\n"
+        "Content-Length: 5\r\n"
+        "\r\n";
+
+    size_t content_length = 0;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = extractContentLength(
+        request,
+        request.find("\r\n\r\n"),
+        content_length,
+        status_code,
+        status_message
+    );
+
+    EXPECT_FALSE(result);
+    EXPECT_EQ(status_code, 400);
+}
+
+// Test 8: Reject non-numeric Content-Length
+TEST(HttpParserTests, RejectsInvalidContentLength) {
+    std::string request =
+        "POST /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Content-Length: abc\r\n"
+        "\r\n";
+
+    size_t content_length = 0;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = extractContentLength(
+        request,
+        request.find("\r\n\r\n"),
+        content_length,
+        status_code,
+        status_message
+    );
+
+    EXPECT_FALSE(result);
+    EXPECT_EQ(status_code, 400);
+}
+
+// Test 9: Reject Content-Length larger than 1 MB
+TEST(HttpParserTests, RejectsOversizedContentLength) {
+    std::string request =
+        "POST /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Content-Length: 1048577\r\n"
+        "\r\n";
+
+    size_t content_length = 0;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = extractContentLength(
+        request,
+        request.find("\r\n\r\n"),
+        content_length,
+        status_code,
+        status_message
+    );
+
+    EXPECT_FALSE(result);
+    EXPECT_EQ(status_code, 413);
+}
+
+// Test 10: Reject Transfer-Encoding
+TEST(HttpParserTests, RejectsTransferEncoding) {
+    std::string request =
+        "POST /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Transfer-Encoding: chunked\r\n"
+        "\r\n";
+
+    size_t content_length = 0;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = extractContentLength(
+        request,
+        request.find("\r\n\r\n"),
+        content_length,
+        status_code,
+        status_message
+    );
+
+    EXPECT_FALSE(result);
+    EXPECT_EQ(status_code, 501);
+}
