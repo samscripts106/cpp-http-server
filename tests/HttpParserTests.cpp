@@ -265,3 +265,43 @@ TEST(HttpParserTests, RejectsEmptyContentLength) {
     EXPECT_FALSE(result);
     EXPECT_EQ(status_code, 400);
 }
+
+//Test 16: Reject invalid header names for parsedrequest()
+TEST(HttpParserTests, RejectsInvalidHeaderName) {
+    std::string rawRequest =
+        "GET / HTTP/1.1\r\n"
+        "Bad@Header: value\r\n"
+        "\r\n";
+
+    HttpRequest request = parsedRequest(rawRequest);
+
+    EXPECT_FALSE(request.valid);
+}
+
+//Test 17: Reject invalid header names for extractContentLength()
+TEST(HttpParserTests, RejectsInvalidHeaderNameInContentLengthExtraction) {
+    std::string rawRequest =
+        "POST / HTTP/1.1\r\n"
+        "Bad@Header: value\r\n"
+        "\r\n";
+
+    size_t content_length = 0;
+    int status_code = 0;
+    std::string status_message;
+
+    size_t header_end = rawRequest.find("\r\n\r\n");
+
+    bool result = extractContentLength(
+        rawRequest,
+        header_end,
+        content_length,
+        status_code,
+        status_message
+    );
+
+    EXPECT_FALSE(result);
+    EXPECT_EQ(status_code, 400);
+    EXPECT_EQ(status_message, "Bad Request");
+}
+
+

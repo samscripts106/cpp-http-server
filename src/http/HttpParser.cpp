@@ -7,6 +7,23 @@
 #include <cctype>
 #include <charconv>
 
+// Validate HTTP header names against the allowed token characters
+bool isValidHeaderName (const std::string& name){
+    if(name.empty()) return false;
+
+    const std::string allowed_special_chars = "!#$%&'*+-.^_`|~";
+
+    for (unsigned char c: name){
+        bool is_alpha_numeric = (c>='A' && c<='Z') || (c>='a' && c<='z') || (c>='0' && c<='9');
+
+        bool is_special = allowed_special_chars.find(static_cast<char>(c)) != std::string::npos;
+
+        if(!is_alpha_numeric && !is_special) return false;
+    }
+
+    return true;
+}
+
 // Extract and validate HTTP request framing information
 bool extractContentLength(
     const std::string& request,
@@ -62,6 +79,12 @@ bool extractContentLength(
         }
 
         std::string key = line.substr(0, colon);
+
+        if(!isValidHeaderName(key)){
+            status_code = 400;
+            status_message = "Bad Request";
+            return false;
+        }
 
         // HTTP header names are case-insensitive
         std::transform(key.begin(), key.end(), key.begin(),
@@ -207,6 +230,11 @@ HttpRequest parsedRequest(const std::string& rawRequest) {
 
         std::string key = header_line.substr(0, colon_pos);
 
+        if(!isValidHeaderName(key)){
+            std::cerr << "Invalid HTTP header name\n";
+            return parsed_request;
+        }
+
         std::transform(key.begin(), key.end(), key.begin(),
             [](unsigned char c) {
                 return std::tolower(c);
@@ -229,3 +257,4 @@ HttpRequest parsedRequest(const std::string& rawRequest) {
     parsed_request.valid = true;
     return parsed_request;
 }
+
