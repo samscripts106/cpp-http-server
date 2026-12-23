@@ -304,4 +304,51 @@ TEST(HttpParserTests, RejectsInvalidHeaderNameInContentLengthExtraction) {
     EXPECT_EQ(status_message, "Bad Request");
 }
 
+//Test 18: Reject missing host
+TEST(HttpParserTests, RejectsMissingHostHeader) {
+    std::string rawRequest =
+        "GET / HTTP/1.1\r\n"
+        "\r\n";
 
+    HttpRequest request = parsedRequest(rawRequest);
+
+    EXPECT_FALSE(request.valid);
+}
+
+//Test 19: Reject empty host
+TEST(HttpParserTests, RejectsEmptyHostHeader) {
+    std::string rawRequest =
+        "GET / HTTP/1.1\r\n"
+        "Host:   \r\n"
+        "\r\n";
+
+    HttpRequest request = parsedRequest(rawRequest);
+
+    EXPECT_FALSE(request.valid);
+}
+
+//Test 20: Reject duplicate Host
+TEST(HttpParserTests, RejectsDuplicateHostHeaders) {
+    std::string rawRequest =
+        "GET / HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "host: example.com\r\n"
+        "\r\n";
+
+    HttpRequest request = parsedRequest(rawRequest);
+
+    EXPECT_FALSE(request.valid);
+}
+
+//Test 21: Accept valid Host
+TEST(HttpParserTests, AcceptsValidHostHeader) {
+    std::string rawRequest =
+        "GET / HTTP/1.1\r\n"
+        "Host: localhost:8080\r\n"
+        "\r\n";
+
+    HttpRequest request = parsedRequest(rawRequest);
+
+    EXPECT_TRUE(request.valid);
+    EXPECT_EQ(request.headers["host"], "localhost:8080");
+}

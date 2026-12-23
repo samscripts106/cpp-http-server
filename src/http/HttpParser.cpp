@@ -251,7 +251,21 @@ HttpRequest parsedRequest(const std::string& rawRequest) {
             ? ""
             : value.substr(start, end - start + 1);
 
+        //Reject duplicate Host headers
+        if (key == "host" && parsed_request.headers.find(key) != parsed_request.headers.end()){
+            std::cerr<<"Duplicate Host header\n";
+            return parsed_request;
+        }
+        
         parsed_request.headers[key] = value;
+    }
+
+    //HTTP/1.1 requires exactly one non-empty Host header
+    auto host = parsed_request.headers.find("host");
+
+    if(host == parsed_request.headers.end() || host->second.empty()){
+        std::cerr << "Missing or empty Host headers\n";
+        return parsed_request;
     }
 
     parsed_request.valid = true;
