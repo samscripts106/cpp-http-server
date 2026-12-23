@@ -33,6 +33,15 @@ enable_testing()
 
 include(GoogleTest)
 
+# Build the project and run all registered tests
+add_custom_target(check
+    COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure
+    DEPENDS http_server parser_tests response_tests router_tests
+    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+)
+
+# cmake --build build --target check
+
 # HTTP parser unit tests
 add_executable(parser_tests
     tests/HttpParserTests.cpp
@@ -57,11 +66,15 @@ target_link_libraries(response_tests PRIVATE GTest::gtest_main)
 
 gtest_discover_tests(response_tests)
 
-# Build the project and run all registered tests
-add_custom_target(check
-    COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure
-    DEPENDS http_server parser_tests response_tests
-    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+
+# HTTP router unit tests
+add_executable(router_tests
+    tests/RouterTests.cpp
+    src/router/Router.cpp
 )
 
-# cmake --build build --target check
+target_include_directories(router_tests PRIVATE include)
+
+target_link_libraries(router_tests PRIVATE GTest::gtest_main)
+
+gtest_discover_tests(router_tests)
