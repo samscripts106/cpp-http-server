@@ -366,3 +366,17 @@ TEST(HttpParserTests, RejectsObsoleteFoldedHeader) {
 
     EXPECT_FALSE(request.valid);
 }
+
+//Test 23: Reject duplicate HTTP headers
+TEST(HttpParserTests, RejectsDuplicateGeneralHeaders) {
+    std::string rawRequest =
+        "GET / HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Content-Type: text/plain\r\n"
+        "content-type: application/json\r\n"
+        "\r\n";
+
+    HttpRequest request = parsedRequest(rawRequest);
+
+    EXPECT_FALSE(request.valid);
+}
