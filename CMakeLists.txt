@@ -44,3 +44,12 @@ target_link_libraries(parser_tests PRIVATE GTest::gtest_main)
 
 include(GoogleTest)
 gtest_discover_tests(parser_tests)
+
+# Build the project and run all registered tests
+add_custom_target(check
+    COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure
+    DEPENDS http_server parser_tests
+    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+)
+
+# cmake --build build --target check
