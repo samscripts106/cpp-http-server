@@ -36,7 +36,7 @@ include(GoogleTest)
 # Build the project and run all registered tests
 add_custom_target(check
     COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure
-    DEPENDS http_server parser_tests response_tests router_tests
+    DEPENDS http_server parser_tests response_tests router_tests socket_tests
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
 )
 
@@ -78,3 +78,15 @@ target_include_directories(router_tests PRIVATE include)
 target_link_libraries(router_tests PRIVATE GTest::gtest_main)
 
 gtest_discover_tests(router_tests)
+
+# Network socket unit tests
+add_executable(socket_tests
+    tests/SocketTests.cpp
+    src/network/Socket.cpp
+)
+
+target_include_directories(socket_tests PRIVATE include)
+
+target_link_libraries(socket_tests PRIVATE GTest::gtest_main)
+
+gtest_discover_tests(socket_tests)
