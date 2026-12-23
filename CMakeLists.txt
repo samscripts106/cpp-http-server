@@ -1,4 +1,3 @@
-
 cmake_minimum_required(VERSION 3.20)
 
 project(cpp_http_server LANGUAGES CXX)
@@ -32,6 +31,8 @@ FetchContent_MakeAvailable(googletest)
 # Enable CTest
 enable_testing()
 
+include(GoogleTest)
+
 # HTTP parser unit tests
 add_executable(parser_tests
     tests/HttpParserTests.cpp
@@ -42,13 +43,24 @@ target_include_directories(parser_tests PRIVATE include)
 
 target_link_libraries(parser_tests PRIVATE GTest::gtest_main)
 
-include(GoogleTest)
 gtest_discover_tests(parser_tests)
+
+# HTTP response unit tests
+add_executable(response_tests
+    tests/HttpResponseTests.cpp
+    src/http/HttpResponse.cpp
+)
+
+target_include_directories(response_tests PRIVATE include)
+
+target_link_libraries(response_tests PRIVATE GTest::gtest_main)
+
+gtest_discover_tests(response_tests)
 
 # Build the project and run all registered tests
 add_custom_target(check
     COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure
-    DEPENDS http_server parser_tests
+    DEPENDS http_server parser_tests response_tests
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
 )
 
