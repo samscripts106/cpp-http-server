@@ -1,0 +1,319 @@
+
+#include <gtest/gtest.h>
+
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <unistd.h>
+#include <signal.h>
+
+#include <string>
+#include <cstring>
+#include <thread>
+#include <chrono>
+
+// Shared setup and cleanup for server integration tests
+class ServerIntegrationTests : public ::testing::Test {
+protected:
+    pid_t server_pid = -1;
+
+    // Start the actual HTTP server as a child process
+    void SetUp() override {
+        server_pid = fork();
+
+        ASSERT_NE(server_pid, -1);
+
+        if (server_pid == 0) {
+            execl("./http_server", "http_server", nullptr);
+            _exit(127);
+        }
+
+        // Wait until the server starts listening
+        bool connected = false;
+
+        for (int i = 0; i < 100; i++) {
+            int fd = socket(AF_INET, SOCK_STREAM, 0);
+
+            if (fd == -1) continue;
+
+            sockaddr_in address{};
+            address.sin_family = AF_INET;
+            address.sin_port = htons(8080);
+            inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+
+            if (connect(fd, reinterpret_cast<sockaddr*>(&address),
+                        sizeof(address)) == 0) {
+                connected = true;
+                close(fd);
+                break;
+            }
+
+            close(fd);
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+
+        ASSERT_TRUE(connected) << "HTTP server failed to start";
+    }
+
+    // Stop the server after each test
+    void TearDown() override {
+        if (server_pid > 0) {
+            kill(server_pid, SIGTERM);
+            waitpid(server_pid, nullptr, 0);
+            server_pid = -1;
+        }
+    }
+
+    // Send an HTTP request and receive the complete response
+    std::string sendRequest(const std::string& request) {
+        int client_fd = socket(AF_INET, SOCK_STREAM, 0);
+        if (client_fd == -1) return "";
+
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_port = htons(8080);
+        inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+
+        if (connect(client_fd, reinterpret_cast<sockaddr*>(&address),
+                    sizeof(address)) == -1) {
+            close(client_fd);
+            return "";
+        }
+
+        size_t total_sent = 0;
+
+        while (total_sent < request.size()) {
+            ssize_t sent = send(
+                client_fd,
+                request.data() + total_sent,
+                request.size() - total_sent,
+                0
+            );
+
+            if (sent <= 0) {
+                close(client_fd);
+                return "";
+            }
+
+            total_sent += sent;
+        }
+
+        // Read until the server closes the connection
+        std::string response;
+        char buffer[1024];
+
+        while (true) {
+            ssize_t received = recv(client_fd, buffer, sizeof(buffer), 0);
+
+            if (received <= 0) break;
+
+            response.append(buffer, received);
+        }
+
+        close(client_fd);
+        return response;
+    }
+
+    // Sends a request and disconnects without waiting for the response
+    void sendAndDisconnect(const std::string& request) {
+        int client_fd = socket(AF_INET, SOCK_STREAM, 0);
+        if (client_fd == -1) return;
+
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_port = htons(8080);
+        inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+
+        if (connect(client_fd, reinterpret_cast<sockaddr*>(&address),
+                    sizeof(address)) == 0) {
+
+            size_t total_sent = 0;
+
+            while (total_sent < request.size()) {
+                ssize_t sent = send(
+                    client_fd,
+                    request.data() + total_sent,
+                    request.size() - total_sent,
+                    0
+                );
+
+                if (sent <= 0) break;
+                total_sent += sent;
+            }
+        }
+
+        close(client_fd);
+    }
+};
+
+// Test 1: Verify GET / returns the welcome message
+TEST_F(ServerIntegrationTests, HandlesGetRootRoute) {
+    std::string response = sendRequest(
+        "GET / HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "\r\n"
+    );
+
+    EXPECT_NE(response.find("200 OK"), std::string::npos);
+    EXPECT_NE(response.find("Welcome to my C++ server!"), std::string::npos);
+}
+
+// Test 2: Verify GET /hello returns the hello message
+TEST_F(ServerIntegrationTests, HandlesGetHelloRoute) {
+    std::string response = sendRequest(
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "\r\n"
+    );
+
+    EXPECT_NE(response.find("200 OK"), std::string::npos);
+    EXPECT_NE(response.find("Hello there!"), std::string::npos);
+}
+
+// Test 3: Verify POST /hello receives and echoes the request body
+TEST_F(ServerIntegrationTests, HandlesPostHelloRoute) {
+    std::string response = sendRequest(
+        "POST /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Content-Length: 5\r\n"
+        "\r\n"
+        "Hello"
+    );
+
+    EXPECT_NE(response.find("200 OK"), std::string::npos);
+    EXPECT_NE(response.find("Received: Hello"), std::string::npos);
+}
+
+
+// Test 4: Verify that an unknown route returns 404 Not Found
+TEST_F(ServerIntegrationTests, Returns404ForUnknownRoute) {
+    std::string response = sendRequest(
+        "GET /unknown HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "\r\n"
+    );
+
+    EXPECT_NE(response.find("404 Not Found"), std::string::npos);
+}
+
+// Test 5: Verify that an unsupported HTTP method returns 405 Method Not Allowed
+TEST_F(ServerIntegrationTests, Returns405ForUnsupportedMethod) {
+    std::string response = sendRequest(
+        "PUT /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "\r\n"
+    );
+
+    EXPECT_NE(response.find("405 Method Not Allowed"), std::string::npos);
+}
+
+// Test 6: Verify that a malformed HTTP request returns 400 Bad Request
+TEST_F(ServerIntegrationTests, Returns400ForMalformedRequest) {
+    std::string response = sendRequest(
+        "GET / HTTP/1.1 EXTRA\r\n"
+        "Host: localhost\r\n"
+        "\r\n"
+    );
+
+    EXPECT_NE(response.find("400 Bad Request"), std::string::npos);
+}
+
+// Test 7: Verify that an oversized request body returns 413 Content Too Large
+TEST_F(ServerIntegrationTests, Returns413ForOversizedBody) {
+    std::string response = sendRequest(
+        "POST /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Content-Length: 1048577\r\n"
+        "\r\n"
+    );
+
+    EXPECT_NE(response.find("413 Content Too Large"), std::string::npos);
+}
+
+// Test 8: Verify that Transfer-Encoding returns 501 Not Implemented
+TEST_F(ServerIntegrationTests, Returns501ForTransferEncoding) {
+    std::string response = sendRequest(
+        "POST /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Transfer-Encoding: chunked\r\n"
+        "\r\n"
+    );
+
+    EXPECT_NE(response.find("501 Not Implemented"), std::string::npos);
+}
+
+
+// Test 9: Verify the server survives a client disconnect during headers
+TEST_F(ServerIntegrationTests, HandlesIncompleteHeaderDisconnect) {
+    sendAndDisconnect(
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+    );
+
+    std::string response = sendRequest(
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "\r\n"
+    );
+
+    EXPECT_NE(response.find("200 OK"), std::string::npos);
+    EXPECT_NE(response.find("Hello there!"), std::string::npos);
+}
+
+// Test 10: Verify the server survives a client disconnect during the body
+TEST_F(ServerIntegrationTests, HandlesIncompleteBodyDisconnect) {
+    sendAndDisconnect(
+        "POST /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Content-Length: 10\r\n"
+        "\r\n"
+        "Hello"
+    );
+
+    std::string response = sendRequest(
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "\r\n"
+    );
+
+    EXPECT_NE(response.find("200 OK"), std::string::npos);
+    EXPECT_NE(response.find("Hello there!"), std::string::npos);
+}
+
+// Test 11: Verify the server survives a client disconnect before receiving the response
+TEST_F(ServerIntegrationTests, HandlesDisconnectBeforeResponse) {
+    sendAndDisconnect(
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "\r\n"
+    );
+
+    std::string response = sendRequest(
+        "GET / HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "\r\n"
+    );
+
+    EXPECT_NE(response.find("200 OK"), std::string::npos);
+    EXPECT_NE(response.find("Welcome to my C++ server!"), std::string::npos);
+}
+
+// Test 12: Verify the server handles multiple sequential connections
+TEST_F(ServerIntegrationTests, HandlesSequentialConnections) {
+    std::string first_response = sendRequest(
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "\r\n"
+    );
+
+    std::string second_response = sendRequest(
+        "GET / HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "\r\n"
+    );
+
+    EXPECT_NE(first_response.find("Hello there!"), std::string::npos);
+    EXPECT_NE(second_response.find("Welcome to my C++ server!"), std::string::npos);
+}
+

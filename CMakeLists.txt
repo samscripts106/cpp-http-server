@@ -36,7 +36,7 @@ include(GoogleTest)
 # Build the project and run all registered tests
 add_custom_target(check
     COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure
-    DEPENDS http_server parser_tests response_tests router_tests socket_tests
+    DEPENDS http_server parser_tests response_tests router_tests socket_tests server_integration_tests
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
 )
 
@@ -90,3 +90,13 @@ target_include_directories(socket_tests PRIVATE include)
 target_link_libraries(socket_tests PRIVATE GTest::gtest_main)
 
 gtest_discover_tests(socket_tests)
+
+# HTTP server integration tests
+add_executable(server_integration_tests
+    tests/ServerIntegrationTests.cpp
+)
+
+target_link_libraries(server_integration_tests PRIVATE GTest::gtest_main)
+
+include(GoogleTest)
+gtest_discover_tests(server_integration_tests)
