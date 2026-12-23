@@ -352,3 +352,17 @@ TEST(HttpParserTests, AcceptsValidHostHeader) {
     EXPECT_TRUE(request.valid);
     EXPECT_EQ(request.headers["host"], "localhost:8080");
 }
+
+//Test 22: Reject obsolete folded headers 
+TEST(HttpParserTests, RejectsObsoleteFoldedHeader) {
+    std::string rawRequest =
+        "GET / HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "X-Test: value\r\n"
+        " continuation-value\r\n"
+        "\r\n";
+
+    HttpRequest request = parsedRequest(rawRequest);
+
+    EXPECT_FALSE(request.valid);
+}

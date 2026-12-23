@@ -216,6 +216,12 @@ HttpRequest parsedRequest(const std::string& rawRequest) {
     std::string header_line;
 
     while (std::getline(header_stream, header_line)) {
+        //Reject obsolete folded headers
+        if (!header_line.empty() && (header_line[0] == ' ' || header_line[0] == '\t')){
+            std::cerr << "Obsolete folded header rejected\n";
+            return parsed_request;
+        }
+        
         size_t colon_pos = header_line.find(':');
 
         if (colon_pos == std::string::npos) {
@@ -256,7 +262,7 @@ HttpRequest parsedRequest(const std::string& rawRequest) {
             std::cerr<<"Duplicate Host header\n";
             return parsed_request;
         }
-        
+
         parsed_request.headers[key] = value;
     }
 
