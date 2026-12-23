@@ -24,6 +24,17 @@ bool isValidHeaderName (const std::string& name){
     return true;
 }
 
+//Validate HTTP header values against invalid control characters
+bool isValidHeaderValue (const std::string& value){
+    for (unsigned char c : value) {
+        if ((c < 32 && c != '\t') || c == 127) {
+            return false;
+        }
+    }
+
+    return true; // All characters are valid
+}
+
 // Extract and validate HTTP request framing information
 bool extractContentLength(
     const std::string& request,
@@ -216,6 +227,11 @@ HttpRequest parsedRequest(const std::string& rawRequest) {
     std::string header_line;
 
     while (std::getline(header_stream, header_line)) {
+        // Remove the CR from the HTTP CRLF line terminator
+        if (!header_line.empty() && header_line.back() == '\r') {
+            header_line.pop_back();
+        }
+        
         //Reject obsolete folded headers
         if (!header_line.empty() && (header_line[0] == ' ' || header_line[0] == '\t')){
             std::cerr << "Obsolete folded header rejected\n";
@@ -248,6 +264,11 @@ HttpRequest parsedRequest(const std::string& rawRequest) {
         );
 
         std::string value = header_line.substr(colon_pos + 1);
+
+        if(!isValidHeaderValue(value)){
+            std::cerr << "Invalid HTTP header value\n";
+            return parsed_request;
+        }
 
         // Whitespace trimming
         size_t start = value.find_first_not_of(" \t\r");
