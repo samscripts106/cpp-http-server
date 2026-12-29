@@ -20,7 +20,7 @@ public:
 private:
     int createSocket();
     void handleClient(int client_fd);
-    RequestReadResult readRequest(int client_fd);
+    RequestReadResult readRequest(int client_fd, std::string& pending_data);
     Router router;
     bool sendAll (int client_fd, const std::string& data);
     ThreadPool thread_pool;

@@ -11,6 +11,7 @@
 #include <thread>
 #include <chrono>
 #include <vector>
+#include <algorithm>
 
 // Shared setup and cleanup for server integration tests
 class ServerIntegrationTests : public ::testing::Test {
@@ -114,6 +115,75 @@ protected:
         return response;
     }
 
+    // Send a request and receive exactly one HTTP response,
+    // keeping the TCP connection open for subsequent requests.
+    std::string sendAndReceiveResponse(
+        int client_fd,
+        const std::string& request
+    ) {
+        size_t total_sent = 0;
+
+        while (total_sent < request.size()) {
+            ssize_t sent = send(
+                client_fd,
+                request.data() + total_sent,
+                request.size() - total_sent,
+                0
+            );
+
+            if (sent <= 0) return "";
+            total_sent += sent;
+        }
+
+        // Read the response headers one byte at a time
+        // so we don't accidentally consume bytes from another response.
+        std::string response;
+        char c;
+
+        while (response.find("\r\n\r\n") == std::string::npos) {
+            ssize_t received = recv(client_fd, &c, 1, 0);
+
+            if (received <= 0) return "";
+            response += c;
+
+            if (response.size() > 16384) return "";
+        }
+
+        // Extract Content-Length from the response headers
+        size_t length_pos = response.find("Content-Length: ");
+
+        if (length_pos == std::string::npos) return "";
+
+        length_pos += std::string("Content-Length: ").size();
+
+        size_t length_end = response.find("\r\n", length_pos);
+
+        size_t content_length = std::stoul(
+            response.substr(length_pos, length_end - length_pos)
+        );
+
+        // Read exactly the response body
+        size_t body_start = response.size();
+
+        while (response.size() - body_start < content_length) {
+            char buffer[1024];
+
+            ssize_t received = recv(
+                client_fd,
+                buffer,
+                std::min(sizeof(buffer),
+                    content_length - (response.size() - body_start)),
+                0
+            );
+
+            if (received <= 0) return "";
+            response.append(buffer, received);
+        }
+
+        return response;
+    }
+
+
     // Sends a request and disconnects without waiting for the response
     void sendAndDisconnect(const std::string& request) {
         int client_fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -151,6 +221,7 @@ TEST_F(ServerIntegrationTests, HandlesGetRootRoute) {
     std::string response = sendRequest(
         "GET / HTTP/1.1\r\n"
         "Host: localhost\r\n"
+        "Connection: close\r\n"
         "\r\n"
     );
 
@@ -163,6 +234,7 @@ TEST_F(ServerIntegrationTests, HandlesGetHelloRoute) {
     std::string response = sendRequest(
         "GET /hello HTTP/1.1\r\n"
         "Host: localhost\r\n"
+        "Connection: close\r\n"
         "\r\n"
     );
 
@@ -176,6 +248,7 @@ TEST_F(ServerIntegrationTests, HandlesPostHelloRoute) {
         "POST /hello HTTP/1.1\r\n"
         "Host: localhost\r\n"
         "Content-Length: 5\r\n"
+        "Connection: close\r\n"
         "\r\n"
         "Hello"
     );
@@ -184,12 +257,12 @@ TEST_F(ServerIntegrationTests, HandlesPostHelloRoute) {
     EXPECT_NE(response.find("Received: Hello"), std::string::npos);
 }
 
-
 // Test 4: Verify that an unknown route returns 404 Not Found
 TEST_F(ServerIntegrationTests, Returns404ForUnknownRoute) {
     std::string response = sendRequest(
         "GET /unknown HTTP/1.1\r\n"
         "Host: localhost\r\n"
+        "Connection: close\r\n"
         "\r\n"
     );
 
@@ -201,6 +274,7 @@ TEST_F(ServerIntegrationTests, Returns405ForUnsupportedMethod) {
     std::string response = sendRequest(
         "PUT /hello HTTP/1.1\r\n"
         "Host: localhost\r\n"
+        "Connection: close\r\n"
         "\r\n"
     );
 
@@ -212,6 +286,7 @@ TEST_F(ServerIntegrationTests, Returns400ForMalformedRequest) {
     std::string response = sendRequest(
         "GET / HTTP/1.1 EXTRA\r\n"
         "Host: localhost\r\n"
+        "Connection: close\r\n"
         "\r\n"
     );
 
@@ -224,6 +299,7 @@ TEST_F(ServerIntegrationTests, Returns413ForOversizedBody) {
         "POST /hello HTTP/1.1\r\n"
         "Host: localhost\r\n"
         "Content-Length: 1048577\r\n"
+        "Connection: close\r\n"
         "\r\n"
     );
 
@@ -236,12 +312,12 @@ TEST_F(ServerIntegrationTests, Returns501ForTransferEncoding) {
         "POST /hello HTTP/1.1\r\n"
         "Host: localhost\r\n"
         "Transfer-Encoding: chunked\r\n"
+        "Connection: close\r\n"
         "\r\n"
     );
 
     EXPECT_NE(response.find("501 Not Implemented"), std::string::npos);
 }
-
 
 // Test 9: Verify the server survives a client disconnect during headers
 TEST_F(ServerIntegrationTests, HandlesIncompleteHeaderDisconnect) {
@@ -253,6 +329,7 @@ TEST_F(ServerIntegrationTests, HandlesIncompleteHeaderDisconnect) {
     std::string response = sendRequest(
         "GET /hello HTTP/1.1\r\n"
         "Host: localhost\r\n"
+        "Connection: close\r\n"
         "\r\n"
     );
 
@@ -273,6 +350,7 @@ TEST_F(ServerIntegrationTests, HandlesIncompleteBodyDisconnect) {
     std::string response = sendRequest(
         "GET /hello HTTP/1.1\r\n"
         "Host: localhost\r\n"
+        "Connection: close\r\n"
         "\r\n"
     );
 
@@ -291,6 +369,7 @@ TEST_F(ServerIntegrationTests, HandlesDisconnectBeforeResponse) {
     std::string response = sendRequest(
         "GET / HTTP/1.1\r\n"
         "Host: localhost\r\n"
+        "Connection: close\r\n"
         "\r\n"
     );
 
@@ -303,19 +382,20 @@ TEST_F(ServerIntegrationTests, HandlesSequentialConnections) {
     std::string first_response = sendRequest(
         "GET /hello HTTP/1.1\r\n"
         "Host: localhost\r\n"
+        "Connection: close\r\n"
         "\r\n"
     );
 
     std::string second_response = sendRequest(
         "GET / HTTP/1.1\r\n"
         "Host: localhost\r\n"
+        "Connection: close\r\n"
         "\r\n"
     );
 
     EXPECT_NE(first_response.find("Hello there!"), std::string::npos);
     EXPECT_NE(second_response.find("Welcome to my C++ server!"), std::string::npos);
 }
-
 
 // Test 13: Verify that one slow client does not block another client
 TEST_F(ServerIntegrationTests, HandlesConcurrentClients) {
@@ -353,6 +433,7 @@ TEST_F(ServerIntegrationTests, HandlesConcurrentClients) {
     std::string response = sendRequest(
         "GET / HTTP/1.1\r\n"
         "Host: localhost\r\n"
+        "Connection: close\r\n"
         "\r\n"
     );
 
@@ -361,7 +442,6 @@ TEST_F(ServerIntegrationTests, HandlesConcurrentClients) {
     EXPECT_NE(response.find("200 OK"), std::string::npos);
     EXPECT_NE(response.find("Welcome to my C++ server!"), std::string::npos);
 }
-
 
 // Test 14: Verify that the server returns 503 when the task queue is full
 TEST_F(ServerIntegrationTests, Returns503WhenTaskQueueIsFull) {
@@ -437,45 +517,81 @@ TEST_F(ServerIntegrationTests, Returns503WhenTaskQueueIsFull) {
     EXPECT_NE(response.find("503 Service Unavailable"), std::string::npos);
 }
 
-// Test 15: Verify SIGTERM triggers graceful server shutdown
+// Test 15: Verify the server shuts down gracefully
 TEST_F(ServerIntegrationTests, GracefulShutdown) {
     ASSERT_GT(server_pid, 0);
 
-    // Ensure the server has finished installing its signal handlers.
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-
-    // Request graceful shutdown.
     ASSERT_EQ(kill(server_pid, SIGTERM), 0);
 
     int status = 0;
-    pid_t result = -1;
+    bool exited = false;
 
-    // Wait up to 2 seconds for the server to exit.
-    for (int i = 0; i < 100; i++) {
-        result = waitpid(server_pid, &status, WNOHANG);
+    // Wait up to 2 seconds for graceful shutdown
+    for (int i = 0; i < 40; i++) {
+        pid_t result = waitpid(server_pid, &status, WNOHANG);
 
-        if (result == server_pid || result == -1) {
+        if (result == server_pid) {
+            exited = true;
             break;
         }
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
 
-    if (result != server_pid) {
-        // Prevent a hanging child process if graceful shutdown failed.
+    if (!exited) {
         kill(server_pid, SIGKILL);
         waitpid(server_pid, nullptr, 0);
-        server_pid = -1;
-
-        FAIL() << "Server did not shut down within 2 seconds";
-        return;
     }
 
-    // Prevent TearDown() from trying to terminate an already-reaped process.
     server_pid = -1;
 
-    EXPECT_TRUE(WIFEXITED(status));
+    ASSERT_TRUE(exited) << "Server did not shut down within 2 seconds";
+    ASSERT_TRUE(WIFEXITED(status));
     EXPECT_EQ(WEXITSTATUS(status), 0);
 }
 
+
+// Test 16: Verify multiple requests work on the same TCP connection
+TEST_F(ServerIntegrationTests, MultipleRequestsOnSameConnection) {
+    int client_fd = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_NE(client_fd, -1);
+
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(8080);
+    inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+
+    ASSERT_EQ(
+        connect(client_fd, reinterpret_cast<sockaddr*>(&address),
+                sizeof(address)),
+        0
+    );
+
+    // First request: HTTP/1.1 keeps the connection alive by default.
+    std::string first_response = sendAndReceiveResponse(
+        client_fd,
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "\r\n"
+    );
+
+    // Second request: explicitly close the connection afterwards.
+    std::string second_response = sendAndReceiveResponse(
+        client_fd,
+        "GET / HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Connection: close\r\n"
+        "\r\n"
+    );
+
+    close(client_fd);
+
+    EXPECT_NE(first_response.find("200 OK"), std::string::npos);
+    EXPECT_NE(first_response.find("Hello there!"), std::string::npos);
+    EXPECT_NE(first_response.find("Connection: keep-alive"), std::string::npos);
+
+    EXPECT_NE(second_response.find("200 OK"), std::string::npos);
+    EXPECT_NE(second_response.find("Welcome to my C++ server!"), std::string::npos);
+    EXPECT_NE(second_response.find("Connection: close"), std::string::npos);
+}
 

@@ -7,7 +7,7 @@ std::string HttpResponse::toString() const {
         status_message + "\r\n" +
         "Content-Type: " + content_type + "\r\n" +
         "Content-Length: " + std::to_string(body.size()) + "\r\n" +
-        "Connection: close\r\n" +
+        "Connection: " + (keep_alive ? "keep-alive" : "close") + "\r\n" +
         "\r\n" +
         body;
 

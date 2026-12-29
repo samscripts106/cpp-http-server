@@ -14,6 +14,9 @@
 #include <signal.h>
 #include <cerrno>
 #include <pthread.h>
+#include <utility>
+#include <algorithm>
+#include <cctype>
 
 constexpr size_t MAX_HEADER_SIZE = 16 * 1024; // 16KB header limit 
 
@@ -27,6 +30,26 @@ void handleShutdownSignal(int signal_number) {
 
 // INITIALIZE THE SERVER WITH A FIXED-SIZE WORKER POOL
 Server::Server(size_t thread_count) : thread_pool(thread_count) {}
+
+bool shouldKeepAlive(const HttpRequest& request) {
+    auto connection = request.headers.find("connection");
+
+    // HTTP/1.1 is persistent by default.
+    // Explicit Connection: close overrides that default.
+    if (connection == request.headers.end()) {
+        return true;
+    }
+
+    std::string value = connection->second;
+
+    std::transform(value.begin(), value.end(), value.begin(),
+        [](unsigned char c) {
+            return std::tolower(c);
+        }
+    );
+
+    return value != "close";
+}
 
 // COMMUNICATES WITH THE PARTICULAR CLIENT
 void Server::handleClient(int client_fd) {
@@ -45,7 +68,11 @@ void Server::handleClient(int client_fd) {
         return;
     }
 
-    RequestReadResult read_result = readRequest(client_fd);
+    // Stores bytes belonging to subsequent requests
+    std::string pending_data;
+
+   while (true){
+    RequestReadResult read_result = readRequest(client_fd, pending_data);
 
     // Handle socket/network failures separately
     if (read_result.transport_error) {
@@ -109,11 +136,16 @@ void Server::handleClient(int client_fd) {
 
     HttpResponse response = router.route(parsed_request);
 
-    std::string response_data = response.toString();
+    response.keep_alive = shouldKeepAlive(parsed_request);
 
-    if (!sendAll(client_fd, response_data)) {
+    if (!sendAll(client_fd, response.toString())){
         std::cerr << "Failed to send response\n";
+        return;
     }
+
+    //Close the connection if the client requested it.
+    if (!response.keep_alive) return;
+   }
 }
 
 // SEQUENTIAL HANDLING OF MULTIPLE CLIENTS
@@ -233,9 +265,14 @@ void Server::start() {
 }
 
 // RECEIVING DATA FROM CLIENT
-RequestReadResult Server::readRequest(int client_fd) {
+RequestReadResult Server::readRequest(int client_fd, std::string& pending_data) {
     RequestReadResult result;
+
+    //Start with bytes left over from the previous request
     std::string& request = result.request;
+    request = std::move(pending_data);
+    pending_data.clear();
+
     char buffer[1024];
 
     // Phase 1: Receive HTTP headers
@@ -281,6 +318,10 @@ RequestReadResult Server::readRequest(int client_fd) {
             }
 
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                // No bytes received: the keep-alive connection was simply idle 
+                if (request.empty()) return result;
+
+                // A request started but its headers were not completed 
                 result.status_code = 408;
                 result.status_message = "Request Timeout";
                 return result;
@@ -413,6 +454,12 @@ RequestReadResult Server::readRequest(int client_fd) {
         }
 
         request.append(buffer, bytes_received);
+    }
+
+    //Preserve any bytes beyond this request for the next readRequest() call
+    if(request.size() > expected_size){
+        pending_data = request.substr(expected_size);
+        request.resize(expected_size);
     }
 
     return result;

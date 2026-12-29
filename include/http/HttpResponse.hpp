@@ -9,5 +9,7 @@ struct HttpResponse {
     std::string content_type = "text/plain";
     std::string body;
 
+    bool keep_alive = false; // controls whether the TCP connection stays open after this response
+
     std::string toString() const;
 };
