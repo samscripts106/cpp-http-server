@@ -1,7 +1,6 @@
-
 #include <gtest/gtest.h>
 #include "concurrency/ThreadPool.hpp"
-
+#include <future>
 #include <atomic>
 
 // Test 1: Verify that a submitted task gets executed
@@ -78,4 +77,51 @@ TEST(ThreadPoolTests, ContinuesProcessingAfterTaskException) {
 
     EXPECT_EQ(completed, 1);
 }
+
+
+// Test 6: Verify that a zero-capacity queue is rejected
+TEST(ThreadPoolTests, RejectsZeroQueueCapacity) {
+    EXPECT_THROW(ThreadPool pool(2, 0), std::invalid_argument);
+}
+
+
+// Test 7: Verify that tasks are rejected when the queue is full
+TEST(ThreadPoolTests, RejectsTasksWhenQueueIsFull) {
+
+    // Declare synchronization objects before the pool so they outlive it
+    std::promise<void> task_started;
+    std::promise<void> release_task;
+
+    std::future<void> started_signal = task_started.get_future();
+
+    std::shared_future<void> release_signal =
+        release_task.get_future().share();
+
+    ThreadPool pool(1, 1);
+
+    // Occupy the only worker
+    bool first_accepted = pool.enqueue([&]() {
+        task_started.set_value();
+        release_signal.wait();
+    });
+
+    ASSERT_TRUE(first_accepted);
+
+    // Wait until the worker starts executing the first task
+    started_signal.wait();
+
+    // The only queue slot is now available
+    bool second_accepted = pool.enqueue([]() {});
+
+    // The queue is full, so this task must be rejected
+    bool third_accepted = pool.enqueue([]() {});
+
+    EXPECT_TRUE(second_accepted);
+    EXPECT_FALSE(third_accepted);
+
+    // Release the worker before the pool is destroyed
+    release_task.set_value();
+}
+
+
 

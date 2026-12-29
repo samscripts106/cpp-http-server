@@ -3,19 +3,25 @@
 #include <iostream>
 #include <exception>
 
-// Create the requested number of worker threads
-ThreadPool::ThreadPool(size_t thread_count){
-    if(thread_count == 0){
+// Create the requested number of worker threads with the given queue capacity
+ThreadPool::ThreadPool(size_t thread_count, size_t max_queue_size)
+    : max_queue_size(max_queue_size) {
+
+    if (thread_count == 0) {
         throw std::invalid_argument("Thread count cannot be zero");
     }
 
-    for (size_t i=0; i<thread_count; i++){
-        // Each thread starts exceuting workerLoop()
-        workers.emplace_back([this](){
+    if (max_queue_size == 0) {
+        throw std::invalid_argument("Queue size cannot be zero");
+    }
+
+    for (size_t i = 0; i < thread_count; i++) {
+        workers.emplace_back([this]() {
             workerLoop();
         });
     }
 }
+
 
 // Gracefully stop and join all worker threads 
 ThreadPool::~ThreadPool(){
@@ -36,19 +42,22 @@ ThreadPool::~ThreadPool(){
 }
 
 // Add a new task to the shared queue
-void ThreadPool::enqueue(std::function<void()> task){
+bool ThreadPool::enqueue(std::function<void()> task) {
+
     {
         std::lock_guard<std::mutex> lock(queue_mutex);
 
-        if(stopping){
-            throw std::runtime_error("Cannot enqueue task while stopping");
+        // Reject tasks if shutdown has started or the queue is full
+        if (stopping || tasks.size() >= max_queue_size) {
+            return false;
         }
 
         tasks.push(std::move(task));
     }
 
-    // Wake one worker to rpocess the new task
     condition.notify_one();
+
+    return true;
 }
 
 // Continuously retrieve and execute tasks

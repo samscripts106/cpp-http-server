@@ -9,11 +9,11 @@
 
 class ThreadPool {
 public:
-    explicit ThreadPool (size_t thread_count);
+    explicit ThreadPool (size_t thread_count, size_t max_queue_size = 100);
     ~ThreadPool();
 
     // Add a task to the shared queue
-    void enqueue (std::function <void()> task);
+    bool enqueue (std::function <void()> task); // true if the task was successfully added & false if the queue is full or shutting down
 
 private:
     std::vector <std::thread> workers; //stores the worker threads
@@ -22,6 +22,7 @@ private:
     std::mutex queue_mutex; //protects the queue from concurrent access
     std::condition_variable condition; //wakes workers when tasks become available 
 
+    size_t max_queue_size;
     bool stopping = false; //signals wokers to shutdown
 
     // Function executed independently by every worker
