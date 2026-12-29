@@ -1,5 +1,7 @@
 #include "concurrency/ThreadPool.hpp"
 #include <stdexcept>
+#include <iostream>
+#include <exception>
 
 // Create the requested number of worker threads
 ThreadPool::ThreadPool(size_t thread_count){
@@ -71,7 +73,15 @@ void ThreadPool::workerLoop(){
             tasks.pop();
         }
 
-        // Execute outside the lock so other workers can access the queue 
-        task();
+        // Execute the task without allowing exceptions to escape the worker thread
+        try{
+            task();
+        }
+        catch (const std::exception& e){
+            std::cerr << "Worker task failed: "<< e.what() << '\n';
+        }
+        catch (...) {
+            std::cerr << "Worker task failed due to an unknown exception\n";
+        }
     }
 }

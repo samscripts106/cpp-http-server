@@ -58,3 +58,24 @@ TEST(ThreadPoolTests, CompletesQueuedTasksBeforeShutdown) {
 TEST(ThreadPoolTests, RejectsZeroThreads) {
     EXPECT_THROW(ThreadPool pool(0), std::invalid_argument);
 }
+
+
+// Test 5: Verify that a worker continues after a task throws an exception
+TEST(ThreadPoolTests, ContinuesProcessingAfterTaskException) {
+    std::atomic<int> completed = 0;
+
+    {
+        ThreadPool pool(1);
+
+        pool.enqueue([]() {
+            throw std::runtime_error("Test exception");
+        });
+
+        pool.enqueue([&completed]() {
+            completed++;
+        });
+    }
+
+    EXPECT_EQ(completed, 1);
+}
+
