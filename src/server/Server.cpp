@@ -17,6 +17,7 @@
 #include <utility>
 #include <algorithm>
 #include <cctype>
+#include <sstream>
 
 constexpr size_t MAX_HEADER_SIZE = 16 * 1024; // 16KB header limit 
 
@@ -34,21 +35,42 @@ Server::Server(size_t thread_count) : thread_pool(thread_count) {}
 bool shouldKeepAlive(const HttpRequest& request) {
     auto connection = request.headers.find("connection");
 
-    // HTTP/1.1 is persistent by default.
-    // Explicit Connection: close overrides that default.
+    // HTTP/1.1 connections stay open by default.
     if (connection == request.headers.end()) {
         return true;
     }
 
     std::string value = connection->second;
 
+    // Normalize the header value to lowercase.
     std::transform(value.begin(), value.end(), value.begin(),
         [](unsigned char c) {
             return std::tolower(c);
         }
     );
 
-    return value != "close";
+    // Connection header values are comma-separated tokens.
+    std::stringstream tokens(value);
+    std::string token;
+
+    while (std::getline(tokens, token, ',')) {
+        // Remove leading and trailing whitespace.
+        size_t start = token.find_first_not_of(" \t");
+        size_t end = token.find_last_not_of(" \t");
+
+        if (start == std::string::npos) {
+            continue;
+        }
+
+        token = token.substr(start, end - start + 1);
+
+        // "close" takes priority over other connection tokens.
+        if (token == "close") {
+            return false;
+        }
+    }
+
+    return true;
 }
 
 // COMMUNICATES WITH THE PARTICULAR CLIENT
