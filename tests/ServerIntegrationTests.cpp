@@ -437,4 +437,45 @@ TEST_F(ServerIntegrationTests, Returns503WhenTaskQueueIsFull) {
     EXPECT_NE(response.find("503 Service Unavailable"), std::string::npos);
 }
 
+// Test 15: Verify SIGTERM triggers graceful server shutdown
+TEST_F(ServerIntegrationTests, GracefulShutdown) {
+    ASSERT_GT(server_pid, 0);
+
+    // Ensure the server has finished installing its signal handlers.
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+    // Request graceful shutdown.
+    ASSERT_EQ(kill(server_pid, SIGTERM), 0);
+
+    int status = 0;
+    pid_t result = -1;
+
+    // Wait up to 2 seconds for the server to exit.
+    for (int i = 0; i < 100; i++) {
+        result = waitpid(server_pid, &status, WNOHANG);
+
+        if (result == server_pid || result == -1) {
+            break;
+        }
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+
+    if (result != server_pid) {
+        // Prevent a hanging child process if graceful shutdown failed.
+        kill(server_pid, SIGKILL);
+        waitpid(server_pid, nullptr, 0);
+        server_pid = -1;
+
+        FAIL() << "Server did not shut down within 2 seconds";
+        return;
+    }
+
+    // Prevent TearDown() from trying to terminate an already-reaped process.
+    server_pid = -1;
+
+    EXPECT_TRUE(WIFEXITED(status));
+    EXPECT_EQ(WEXITSTATUS(status), 0);
+}
+
 

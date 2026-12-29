@@ -9,18 +9,27 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include <sys/time.h>
-#include <cerrno>
 #include <chrono>
+#include <poll.h>
+#include <signal.h>
+#include <cerrno>
+#include <pthread.h>
 
 constexpr size_t MAX_HEADER_SIZE = 16 * 1024; // 16KB header limit 
+
+// Set when the server receives a shutdown signal.
+volatile sig_atomic_t shutdown_requested = 0;
+
+// Signal handler: only performs an async-signal-safe assignment.
+void handleShutdownSignal(int signal_number) {
+    shutdown_requested = signal_number;
+}
 
 // INITIALIZE THE SERVER WITH A FIXED-SIZE WORKER POOL
 Server::Server(size_t thread_count) : thread_pool(thread_count) {}
 
 // COMMUNICATES WITH THE PARTICULAR CLIENT
 void Server::handleClient(int client_fd) {
-    int option = 1;
-
     // Configure receive and send timeouts for this client socket
     timeval timeout{};
     timeout.tv_sec = 5;
@@ -33,12 +42,6 @@ void Server::handleClient(int client_fd) {
 
     if (setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) == -1) {
         perror("setsockopt SO_SNDTIMEO");
-        return;
-    }
-
-    // SO_NOSIGPIPE prevents unexpected killing of the server when a client disconnects
-    if (setsockopt(client_fd, SOL_SOCKET, SO_NOSIGPIPE, &option, sizeof(option)) == -1) {
-        perror("setsockopt SO_NOSIGPIPE");
         return;
     }
 
@@ -121,7 +124,68 @@ void Server::start() {
 
     std::cout << "Server listening on 127.0.0.1:8080\n";
 
-    while (true) {
+    // Configure handlers for shutdown signals.
+    struct sigaction shutdown_action{};
+
+    shutdown_action.sa_handler = handleShutdownSignal;
+    sigemptyset(&shutdown_action.sa_mask);
+    shutdown_action.sa_flags = 0;
+
+    if (sigaction(SIGINT, &shutdown_action, nullptr) == -1 ||
+        sigaction(SIGTERM, &shutdown_action, nullptr) == -1) {
+        perror("sigaction");
+        close(server_fd);
+        return;
+    }
+
+    // Unblock shutdown signals only in the main server thread.
+    sigset_t shutdown_signals;
+    sigemptyset(&shutdown_signals);
+    sigaddset(&shutdown_signals, SIGINT);
+    sigaddset(&shutdown_signals, SIGTERM);
+
+    int mask_result = pthread_sigmask(SIG_UNBLOCK, &shutdown_signals, nullptr);
+
+    if (mask_result != 0) {
+        std::cerr << "Failed to unblock shutdown signals: "
+                << std::strerror(mask_result) << '\n';
+        close(server_fd);
+        return;
+    }
+
+    while (!shutdown_requested) {
+        // Wait for incoming connections, checking shutdown periodically.
+        pollfd listener{};
+        listener.fd = server_fd;
+        listener.events = POLLIN;
+
+        int poll_result = poll(&listener, 1, 250);
+
+        if (shutdown_requested) {
+            break;
+        }
+
+        if (poll_result == -1) {
+            if (errno == EINTR) {
+                continue;
+            }
+
+            perror("poll");
+            break;
+        }
+
+        if (poll_result == 0) {
+            continue; // No connection yet; check shutdown signal again.
+        }
+
+        if (listener.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+            std::cerr << "Listening socket encountered an error\n";
+            break;
+        }
+
+        if (!(listener.revents & POLLIN)) {
+            continue;
+        }
         int client_fd = accept(server_fd, nullptr, nullptr);
 
         if (client_fd == -1) {
@@ -162,6 +226,10 @@ void Server::start() {
             std::cerr << "Connection rejected: task queue is full\n";
         }
     }
+    // Close the listening socket after accepting connections has stopped.
+    close(server_fd);
+
+    std::cout << "Server stopped accepting connections.\n";
 }
 
 // RECEIVING DATA FROM CLIENT
