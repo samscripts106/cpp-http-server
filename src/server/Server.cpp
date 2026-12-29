@@ -276,7 +276,7 @@ RequestReadResult Server::readRequest(int client_fd, std::string& pending_data) 
     char buffer[1024];
 
     // Phase 1: Receive HTTP headers
-    size_t header_end = std::string::npos;
+    size_t header_end = request.find("\r\n\r\n"); //Check whether pending_data already contains complete headers.
 
     // The entire request must arrive within 10 seconds
     const auto request_deadline =

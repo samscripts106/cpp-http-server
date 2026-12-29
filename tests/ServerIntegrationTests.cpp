@@ -595,3 +595,107 @@ TEST_F(ServerIntegrationTests, MultipleRequestsOnSameConnection) {
     EXPECT_NE(second_response.find("Connection: close"), std::string::npos);
 }
 
+
+// Test 17: Verify pipelined requests on the same TCP connection
+TEST_F(ServerIntegrationTests, HandlesPipelinedRequests) {
+    int client_fd = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_NE(client_fd, -1);
+
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(8080);
+    inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+
+    ASSERT_EQ(
+        connect(client_fd, reinterpret_cast<sockaddr*>(&address),
+                sizeof(address)),
+        0
+    );
+
+    // Send both requests together, without waiting for either response.
+    std::string requests =
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "\r\n"
+        "GET / HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Connection: close\r\n"
+        "\r\n";
+
+    size_t total_sent = 0;
+
+    while (total_sent < requests.size()) {
+        ssize_t sent = send(
+            client_fd,
+            requests.data() + total_sent,
+            requests.size() - total_sent,
+            0
+        );
+
+        ASSERT_GT(sent, 0);
+        total_sent += sent;
+    }
+
+    // Read exactly one HTTP response without consuming the next.
+    auto receiveResponse = [](int fd) -> std::string {
+        std::string response;
+        char c;
+
+        // Read response headers.
+        while (response.find("\r\n\r\n") == std::string::npos) {
+            ssize_t received = recv(fd, &c, 1, 0);
+
+            if (received <= 0) return "";
+            response += c;
+
+            if (response.size() > 16384) return "";
+        }
+
+        // Extract Content-Length.
+        size_t length_pos = response.find("Content-Length: ");
+
+        if (length_pos == std::string::npos) return "";
+
+        length_pos += std::string("Content-Length: ").size();
+
+        size_t length_end = response.find("\r\n", length_pos);
+
+        size_t content_length = std::stoul(
+            response.substr(length_pos, length_end - length_pos)
+        );
+
+        // Read exactly the response body.
+        size_t body_start = response.size();
+
+        while (response.size() - body_start < content_length) {
+            char buffer[1024];
+
+            ssize_t received = recv(
+                fd,
+                buffer,
+                std::min(sizeof(buffer),
+                    content_length - (response.size() - body_start)),
+                0
+            );
+
+            if (received <= 0) return "";
+            response.append(buffer, received);
+        }
+
+        return response;
+    };
+
+    std::string first_response = receiveResponse(client_fd);
+    std::string second_response = receiveResponse(client_fd);
+
+    close(client_fd);
+
+    EXPECT_NE(first_response.find("200 OK"), std::string::npos);
+    EXPECT_NE(first_response.find("Hello there!"), std::string::npos);
+    EXPECT_NE(first_response.find("Connection: keep-alive"), std::string::npos);
+
+    EXPECT_NE(second_response.find("200 OK"), std::string::npos);
+    EXPECT_NE(second_response.find("Welcome to my C++ server!"), std::string::npos);
+    EXPECT_NE(second_response.find("Connection: close"), std::string::npos);
+}
+
