@@ -1,4 +1,3 @@
-
 #include "server/Server.hpp"
 #include "http/HttpRequest.hpp"
 #include "http/HttpParser.hpp"
@@ -14,6 +13,9 @@
 #include <chrono>
 
 constexpr size_t MAX_HEADER_SIZE = 16 * 1024; // 16KB header limit 
+
+// INITIALIZE THE SERVER WITH A FIXED-SIZE WORKER POOL
+Server::Server(size_t thread_count) : thread_pool(thread_count) {}
 
 // COMMUNICATES WITH THE PARTICULAR CLIENT
 void Server::handleClient(int client_fd) {
@@ -127,11 +129,14 @@ void Server::start() {
             continue;
         }
 
-        handleClient(client_fd);
-        close(client_fd);
-    }
+        // Submit the client connection to the thread pool
+        thread_pool.enqueue([this, client_fd](){
+            handleClient(client_fd);
 
-    close(server_fd);
+            // Close the client socket after processing
+            close(client_fd);
+        });
+    }
 }
 
 // RECEIVING DATA FROM CLIENT

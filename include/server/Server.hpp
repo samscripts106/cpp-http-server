@@ -1,6 +1,7 @@
 #pragma once
 #include <string>
 #include "router/Router.hpp"
+#include "concurrency/ThreadPool.hpp"
 
 struct RequestReadResult{
     std::string request; //Complete raw HTTP req
@@ -14,6 +15,7 @@ class Server{
 public:
     void start(); //manages the server life cycle
     void registerRoute(const std::string& method, const std::string& path, Router::Handler handler);
+    Server(size_t thread_count = 4);
 
 private:
     int createSocket();
@@ -21,4 +23,5 @@ private:
     RequestReadResult readRequest(int client_fd);
     Router router;
     bool sendAll (int client_fd, const std::string& data);
+    ThreadPool thread_pool;
 };

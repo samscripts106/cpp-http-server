@@ -317,3 +317,49 @@ TEST_F(ServerIntegrationTests, HandlesSequentialConnections) {
     EXPECT_NE(second_response.find("Welcome to my C++ server!"), std::string::npos);
 }
 
+
+// Test 13: Verify that one slow client does not block another client
+TEST_F(ServerIntegrationTests, HandlesConcurrentClients) {
+
+    // Connect a client that sends an incomplete HTTP header
+    int slow_client_fd = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_NE(slow_client_fd, -1);
+
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(8080);
+    inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+
+    ASSERT_EQ(
+        connect(slow_client_fd, reinterpret_cast<sockaddr*>(&address),
+                sizeof(address)),
+        0
+    );
+
+    // Send an incomplete request so its worker remains occupied
+    std::string incomplete_request =
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n";
+
+    ASSERT_EQ(
+        send(slow_client_fd, incomplete_request.data(),
+             incomplete_request.size(), 0),
+        static_cast<ssize_t>(incomplete_request.size())
+    );
+
+    // Give the server time to accept and assign the slow connection
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+    // A second client should still receive its response
+    std::string response = sendRequest(
+        "GET / HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "\r\n"
+    );
+
+    close(slow_client_fd);
+
+    EXPECT_NE(response.find("200 OK"), std::string::npos);
+    EXPECT_NE(response.find("Welcome to my C++ server!"), std::string::npos);
+}
+
