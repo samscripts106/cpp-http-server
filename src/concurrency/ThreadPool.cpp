@@ -1,0 +1,77 @@
+#include "concurrency/ThreadPool.hpp"
+#include <stdexcept>
+
+// Create the requested number of worker threads
+ThreadPool::ThreadPool(size_t thread_count){
+    if(thread_count == 0){
+        throw std::invalid_argument("Thread count cannot be zero");
+    }
+
+    for (size_t i=0; i<thread_count; i++){
+        // Each thread starts exceuting workerLoop()
+        workers.emplace_back([this](){
+            workerLoop();
+        });
+    }
+}
+
+// Gracefully stop and join all worker threads 
+ThreadPool::~ThreadPool(){
+    {
+        std::lock_guard<std::mutex> lock(queue_mutex);
+        stopping = true;
+    }
+
+    // Wake sleeping workers so they can exit 
+    condition.notify_all();
+
+    // Wait until every worker finishes 
+    for (std::thread& worker: workers){
+        if (worker.joinable()){
+            worker.join();
+        }
+    }
+}
+
+// Add a new task to the shared queue
+void ThreadPool::enqueue(std::function<void()> task){
+    {
+        std::lock_guard<std::mutex> lock(queue_mutex);
+
+        if(stopping){
+            throw std::runtime_error("Cannot enqueue task while stopping");
+        }
+
+        tasks.push(std::move(task));
+    }
+
+    // Wake one worker to rpocess the new task
+    condition.notify_one();
+}
+
+// Continuously retrieve and execute tasks
+void ThreadPool::workerLoop(){
+    while (true){
+        std::function<void()> task;
+
+        {
+            std::unique_lock<std::mutex> lock(queue_mutex);
+
+            // Sleep until a task arrives or shutdown begins
+            condition.wait(lock, [this](){
+                return stopping || !tasks.empty();
+            });
+
+            // Exit only when shutdown is requested and queue is empty 
+            if(stopping && tasks.empty()){
+                return;
+            }
+
+            task = std::move(tasks.front());
+            tasks.pop();
+        }
+
+        // Execute outside the lock so other workers can access the queue 
+        task();
+    }
+}

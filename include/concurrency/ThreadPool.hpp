@@ -1,0 +1,29 @@
+#pragma once 
+
+#include <vector>
+#include <queue>
+#include <thread>
+#include <mutex>
+#include <condition_variable>
+#include <functional>
+
+class ThreadPool {
+public:
+    explicit ThreadPool (size_t thread_count);
+    ~ThreadPool();
+
+    // Add a task to the shared queue
+    void enqueue (std::function <void()> task);
+
+private:
+    std::vector <std::thread> workers; //stores the worker threads
+    std::queue <std::function<void()>> tasks; //shared queue of pending tasks
+
+    std::mutex queue_mutex; //protects the queue from concurrent access
+    std::condition_variable condition; //wakes workers when tasks become available 
+
+    bool stopping = false; //signals wokers to shutdown
+
+    // Function executed independently by every worker
+    void workerLoop();
+};

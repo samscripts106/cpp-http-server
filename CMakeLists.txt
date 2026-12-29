@@ -14,6 +14,7 @@ add_executable(http_server
     src/server/Server.cpp
     src/router/Router.cpp
     src/network/Socket.cpp
+    src/concurrency/ThreadPool.cpp
 )
 
 target_include_directories(http_server PRIVATE include)
@@ -36,7 +37,7 @@ include(GoogleTest)
 # Build the project and run all registered tests
 add_custom_target(check
     COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure
-    DEPENDS http_server parser_tests response_tests router_tests socket_tests server_integration_tests
+    DEPENDS http_server parser_tests response_tests router_tests socket_tests server_integration_tests thread_pool_tests
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
 )
 
@@ -98,5 +99,18 @@ add_executable(server_integration_tests
 
 target_link_libraries(server_integration_tests PRIVATE GTest::gtest_main)
 
-include(GoogleTest)
 gtest_discover_tests(server_integration_tests)
+
+# Thread Pool unit tests
+add_executable(thread_pool_tests
+    tests/ThreadPoolTests.cpp
+    src/concurrency/ThreadPool.cpp
+)
+
+target_link_libraries(thread_pool_tests
+    GTest::gtest_main
+)
+
+target_include_directories(thread_pool_tests PRIVATE include)
+
+gtest_discover_tests(thread_pool_tests)
