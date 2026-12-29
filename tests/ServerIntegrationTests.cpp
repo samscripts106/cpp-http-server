@@ -1,6 +1,4 @@
-
 #include <gtest/gtest.h>
-
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <netinet/in.h>
@@ -12,6 +10,7 @@
 #include <cstring>
 #include <thread>
 #include <chrono>
+#include <vector>
 
 // Shared setup and cleanup for server integration tests
 class ServerIntegrationTests : public ::testing::Test {
@@ -362,4 +361,80 @@ TEST_F(ServerIntegrationTests, HandlesConcurrentClients) {
     EXPECT_NE(response.find("200 OK"), std::string::npos);
     EXPECT_NE(response.find("Welcome to my C++ server!"), std::string::npos);
 }
+
+
+// Test 14: Verify that the server returns 503 when the task queue is full
+TEST_F(ServerIntegrationTests, Returns503WhenTaskQueueIsFull) {
+
+    std::vector<int> client_fds;
+
+    auto connectClient = []() -> int {
+        int fd = socket(AF_INET, SOCK_STREAM, 0);
+        if (fd == -1) return -1;
+
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_port = htons(8080);
+        inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+
+        if (connect(fd, reinterpret_cast<sockaddr*>(&address),
+                    sizeof(address)) == -1) {
+            close(fd);
+            return -1;
+        }
+
+        return fd;
+    };
+
+    // Occupy all four worker threads with incomplete requests
+    for (int i = 0; i < 4; i++) {
+        int fd = connectClient();
+        ASSERT_NE(fd, -1);
+
+        client_fds.push_back(fd);
+
+        std::string request =
+            "GET /hello HTTP/1.1\r\n"
+            "Host: localhost\r\n";
+
+        ASSERT_EQ(send(fd, request.data(), request.size(), 0),
+                  static_cast<ssize_t>(request.size()));
+    }
+
+    // Allow the server to assign these connections to workers
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+    // Fill all 100 pending queue slots
+    for (int i = 0; i < 100; i++) {
+        int fd = connectClient();
+        ASSERT_NE(fd, -1);
+        client_fds.push_back(fd);
+    }
+
+    // Allow the server to accept and enqueue the connections
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+    // The next connection should be rejected
+    int rejected_fd = connectClient();
+    ASSERT_NE(rejected_fd, -1);
+
+    std::string response;
+    char buffer[1024];
+
+    while (true) {
+        ssize_t received = recv(rejected_fd, buffer, sizeof(buffer), 0);
+        if (received <= 0) break;
+        response.append(buffer, received);
+    }
+
+    close(rejected_fd);
+
+    // Release all occupied workers and queued connections
+    for (int fd : client_fds) {
+        close(fd);
+    }
+
+    EXPECT_NE(response.find("503 Service Unavailable"), std::string::npos);
+}
+
 

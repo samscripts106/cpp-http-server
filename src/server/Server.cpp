@@ -130,12 +130,37 @@ void Server::start() {
         }
 
         // Submit the client connection to the thread pool
-        thread_pool.enqueue([this, client_fd](){
+        // Both the paths close the client socket exactly once. accepted sockets are closed by their worker & rejected sockets are closed by the main server thread
+        bool accepted = thread_pool.enqueue([this, client_fd]() {
             handleClient(client_fd);
-
-            // Close the client socket after processing
             close(client_fd);
         });
+
+        // If the task queue is full, reject the connection
+        if (!accepted) {
+            HttpResponse response;
+            response.status_code = 503;
+            response.status_message = "Service Unavailable";
+            response.body = "Server is currently overloaded";
+
+            // Set a short send timeout for the rejection response
+            timeval timeout{};
+            timeout.tv_sec = 5;
+
+            setsockopt(
+                client_fd,
+                SOL_SOCKET,
+                SO_SNDTIMEO,
+                &timeout,
+                sizeof(timeout)
+            );
+
+            sendAll(client_fd, response.toString());
+
+            close(client_fd);
+
+            std::cerr << "Connection rejected: task queue is full\n";
+        }
     }
 }
 
