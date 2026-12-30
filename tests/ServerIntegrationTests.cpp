@@ -1157,3 +1157,72 @@ TEST_F(ServerIntegrationTests, HandlesRepeatedClientDisconnects) {
     close(final_client);
 }
 
+// Test 26: Handle client disconnect during response transmission
+TEST_F(ServerIntegrationTests, HandlesClientDisconnectDuringResponseTransmission) {
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(8080);
+    inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+
+    int client_fd = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_NE(client_fd, -1);
+
+    ASSERT_EQ(
+        connect(client_fd, reinterpret_cast<sockaddr*>(&address),
+                sizeof(address)),
+        0
+    );
+
+    // Send a valid request.
+    std::string request =
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Connection: close\r\n"
+        "\r\n";
+
+    ASSERT_EQ(
+        send(client_fd, request.c_str(), request.size(), 0),
+        static_cast<ssize_t>(request.size())
+    );
+
+    // Immediately close without reading the response.
+    // A reset makes the server's subsequent send more likely to fail.
+    linger reset_connection{};
+    reset_connection.l_onoff = 1;
+    reset_connection.l_linger = 0;
+
+    ASSERT_EQ(
+        setsockopt(client_fd, SOL_SOCKET, SO_LINGER,
+                   &reset_connection, sizeof(reset_connection)),
+        0
+    );
+
+    close(client_fd);
+
+    // Give the server a moment to process the disconnect.
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+    // Verify that the server is still responsive.
+    int second_client = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_NE(second_client, -1);
+
+    ASSERT_EQ(
+        connect(second_client, reinterpret_cast<sockaddr*>(&address),
+                sizeof(address)),
+        0
+    );
+
+    std::string response = sendAndReceiveResponse(
+        second_client,
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Connection: close\r\n"
+        "\r\n"
+    );
+
+    EXPECT_NE(response.find("200 OK"), std::string::npos);
+    EXPECT_NE(response.find("Hello there!"), std::string::npos);
+
+    close(second_client);
+}
+
