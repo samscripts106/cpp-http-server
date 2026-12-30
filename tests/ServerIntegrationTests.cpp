@@ -3013,3 +3013,67 @@ TEST_F(ServerIntegrationTests, PreservesHttpLikeContentInsideRequestBody) {
     close(client_fd);
 }
 
+// Test 55: Verifies that a request body received in multiple chunks is reconstructed correctly.
+TEST_F(ServerIntegrationTests, HandlesRequestBodyReceivedInMultipleChunks) {
+    int client_fd = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_NE(client_fd, -1);
+
+    sockaddr_in server_address{};
+    server_address.sin_family = AF_INET;
+    server_address.sin_port = htons(8080);
+    server_address.sin_addr.s_addr = inet_addr("127.0.0.1");
+
+    ASSERT_EQ(
+        connect(client_fd,
+                reinterpret_cast<sockaddr*>(&server_address),
+                sizeof(server_address)),
+        0
+    );
+
+    // Declare the complete body size before sending any body data.
+    std::string headers =
+        "POST /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Content-Length: 10\r\n"
+        "Connection: close\r\n"
+        "\r\n";
+
+    ASSERT_EQ(
+        send(client_fd, headers.c_str(), headers.size(), 0),
+        static_cast<ssize_t>(headers.size())
+    );
+
+    // Send the body in separate chunks.
+    std::string first_chunk = "Hello";
+    std::string second_chunk = "World";
+
+    ASSERT_EQ(
+        send(client_fd, first_chunk.c_str(), first_chunk.size(), 0),
+        static_cast<ssize_t>(first_chunk.size())
+    );
+
+    // Give the server an opportunity to receive the first chunk separately.
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    ASSERT_EQ(
+        send(client_fd, second_chunk.c_str(), second_chunk.size(), 0),
+        static_cast<ssize_t>(second_chunk.size())
+    );
+
+    // Read the response until the server closes the connection.
+    std::string response;
+    char buffer[1024];
+
+    ssize_t bytes_received;
+
+    while ((bytes_received = recv(client_fd, buffer, sizeof(buffer), 0)) > 0) {
+        response.append(buffer, bytes_received);
+    }
+
+    EXPECT_EQ(bytes_received, 0);
+    EXPECT_NE(response.find("200 OK"), std::string::npos);
+    EXPECT_NE(response.find("Received: HelloWorld"), std::string::npos);
+
+    close(client_fd);
+}
+
