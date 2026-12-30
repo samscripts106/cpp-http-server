@@ -983,3 +983,59 @@ TEST_F(ServerIntegrationTests, Returns408ForIncompleteSecondRequestOnKeepAliveCo
     close(client_fd);
 }
 
+// Test 23: Handle client disconnect between keep-alive requests
+TEST_F(ServerIntegrationTests, HandlesClientDisconnectBetweenKeepAliveRequests) {
+    // First client connects.
+    int first_client = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_NE(first_client, -1);
+
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(8080);
+    inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+
+    ASSERT_EQ(
+        connect(first_client, reinterpret_cast<sockaddr*>(&address),
+                sizeof(address)),
+        0
+    );
+
+    // Send a request that keeps the connection alive.
+    std::string first_response = sendAndReceiveResponse(
+        first_client,
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "\r\n"
+    );
+
+    ASSERT_NE(first_response.find("200 OK"), std::string::npos);
+    ASSERT_NE(first_response.find("Connection: keep-alive"), std::string::npos);
+
+    // Disconnect without sending another request.
+    close(first_client);
+
+    // A second client should still be able to use the server.
+    int second_client = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_NE(second_client, -1);
+
+    ASSERT_EQ(
+        connect(second_client, reinterpret_cast<sockaddr*>(&address),
+                sizeof(address)),
+        0
+    );
+
+    std::string second_response = sendAndReceiveResponse(
+        second_client,
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Connection: close\r\n"
+        "\r\n"
+    );
+
+    EXPECT_NE(second_response.find("200 OK"), std::string::npos);
+    EXPECT_NE(second_response.find("Hello there!"), std::string::npos);
+    EXPECT_NE(second_response.find("Connection: close"), std::string::npos);
+
+    close(second_client);
+}
+
