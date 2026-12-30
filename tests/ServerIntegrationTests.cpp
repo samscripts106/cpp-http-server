@@ -1226,3 +1226,70 @@ TEST_F(ServerIntegrationTests, HandlesClientDisconnectDuringResponseTransmission
     close(second_client);
 }
 
+// Test 27: Handle concurrent keep-alive connections independently
+TEST_F(ServerIntegrationTests, HandlesConcurrentKeepAliveConnections) {
+    constexpr int CLIENT_COUNT = 5;
+
+    std::vector<std::thread> clients;
+    std::vector<int> results(CLIENT_COUNT, 0);
+
+    for (int i = 0; i < CLIENT_COUNT; ++i) {
+        clients.emplace_back([this, i, &results]() {
+            int client_fd = socket(AF_INET, SOCK_STREAM, 0);
+
+            if (client_fd == -1) return;
+
+            sockaddr_in address{};
+            address.sin_family = AF_INET;
+            address.sin_port = htons(8080);
+            inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+
+            if (connect(client_fd,
+                        reinterpret_cast<sockaddr*>(&address),
+                        sizeof(address)) == -1) {
+                close(client_fd);
+                return;
+            }
+
+            // First request: keep connection alive.
+            std::string response1 = sendAndReceiveResponse(
+                client_fd,
+                "GET /hello HTTP/1.1\r\n"
+                "Host: localhost\r\n"
+                "\r\n"
+            );
+
+            bool first_ok =
+                response1.find("200 OK") != std::string::npos &&
+                response1.find("Hello there!") != std::string::npos &&
+                response1.find("Connection: keep-alive") != std::string::npos;
+
+            // Second request: close this client's connection.
+            std::string response2 = sendAndReceiveResponse(
+                client_fd,
+                "GET / HTTP/1.1\r\n"
+                "Host: localhost\r\n"
+                "Connection: close\r\n"
+                "\r\n"
+            );
+
+            bool second_ok =
+                response2.find("200 OK") != std::string::npos &&
+                response2.find("Welcome to my C++ server!") != std::string::npos &&
+                response2.find("Connection: close") != std::string::npos;
+
+            results[i] = first_ok && second_ok;
+
+            close(client_fd);
+        });
+    }
+
+    for (auto& client : clients) {
+        client.join();
+    }
+
+    for (bool result : results) {
+        EXPECT_TRUE(result);
+    }
+}
+
