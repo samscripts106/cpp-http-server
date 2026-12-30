@@ -2537,3 +2537,69 @@ TEST_F(ServerIntegrationTests, ClosesKeepAliveConnectionWhenSecondRequestRequest
     close(client_fd);
 }
 
+// Test 48: Verifies that oversized headers on a second keep-alive
+// request return 431 and close the connection.
+TEST_F(ServerIntegrationTests, Returns431ForOversizedHeadersOnKeepAliveConnection) {
+    int client_fd = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_NE(client_fd, -1);
+
+    sockaddr_in server_address{};
+    server_address.sin_family = AF_INET;
+    server_address.sin_port = htons(8080);
+    server_address.sin_addr.s_addr = inet_addr("127.0.0.1");
+
+    ASSERT_EQ(
+        connect(client_fd,
+                reinterpret_cast<sockaddr*>(&server_address),
+                sizeof(server_address)),
+        0
+    );
+
+    // First request: establish a keep-alive connection.
+    std::string first_request =
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "\r\n";
+
+    std::string first_response =
+        sendAndReceiveResponse(client_fd, first_request);
+
+    ASSERT_NE(first_response.find("200 OK"), std::string::npos);
+    ASSERT_NE(first_response.find("Connection: keep-alive"), std::string::npos);
+
+    // Second request: create a header block larger than the 16 KB limit.
+    std::string second_request =
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "X-Fill: " + std::string(17 * 1024, 'A') + "\r\n"
+        "\r\n";
+
+    ASSERT_EQ(
+        send(client_fd, second_request.c_str(),
+             second_request.size(), 0),
+        static_cast<ssize_t>(second_request.size())
+    );
+
+    // Read the error response until the server closes the connection.
+    std::string second_response;
+    char buffer[1024];
+    ssize_t bytes_received;
+
+    while ((bytes_received = recv(client_fd, buffer, sizeof(buffer), 0)) > 0) {
+        second_response.append(buffer, bytes_received);
+    }
+
+    EXPECT_NE(
+        second_response.find("431 Request Header Fields Too Large"),
+        std::string::npos
+    );
+    EXPECT_NE(second_response.find("Connection: close"), std::string::npos);
+    // Closing with unread request data may produce ECONNRESET instead of EOF.
+    EXPECT_TRUE(
+        bytes_received == 0 ||
+        (bytes_received == -1 && errno == ECONNRESET)
+    );
+
+    close(client_fd);
+}
+
