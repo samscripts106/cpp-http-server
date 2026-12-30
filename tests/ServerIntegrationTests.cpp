@@ -2419,3 +2419,61 @@ TEST_F(ServerIntegrationTests, Returns405ForUnsupportedMethodOnKeepAliveConnecti
     close(client_fd);
 }
 
+// Test 46: Verifies that a 404 response does not close a keep-alive
+// connection and that a subsequent valid request succeeds.
+TEST_F(ServerIntegrationTests, KeepsConnectionAliveAfter404Response) {
+    int client_fd = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_NE(client_fd, -1);
+
+    sockaddr_in server_address{};
+    server_address.sin_family = AF_INET;
+    server_address.sin_port = htons(8080);
+    server_address.sin_addr.s_addr = inet_addr("127.0.0.1");
+
+    ASSERT_EQ(
+        connect(client_fd,
+                reinterpret_cast<sockaddr*>(&server_address),
+                sizeof(server_address)),
+        0
+    );
+
+    // First request: establish a keep-alive connection.
+    std::string first_request =
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "\r\n";
+
+    std::string first_response =
+        sendAndReceiveResponse(client_fd, first_request);
+
+    ASSERT_NE(first_response.find("200 OK"), std::string::npos);
+    ASSERT_NE(first_response.find("Connection: keep-alive"), std::string::npos);
+
+    // Second request: request a route that does not exist.
+    std::string second_request =
+        "GET /does-not-exist HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "\r\n";
+
+    std::string second_response =
+        sendAndReceiveResponse(client_fd, second_request);
+
+    ASSERT_NE(second_response.find("404 Not Found"), std::string::npos);
+    ASSERT_NE(second_response.find("Connection: keep-alive"), std::string::npos);
+
+    // Third request: verify that the same connection still works.
+    std::string third_request =
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "\r\n";
+
+    std::string third_response =
+        sendAndReceiveResponse(client_fd, third_request);
+
+    EXPECT_NE(third_response.find("200 OK"), std::string::npos);
+    EXPECT_NE(third_response.find("Hello there!"), std::string::npos);
+    EXPECT_NE(third_response.find("Connection: keep-alive"), std::string::npos);
+
+    close(client_fd);
+}
+
