@@ -1039,3 +1039,63 @@ TEST_F(ServerIntegrationTests, HandlesClientDisconnectBetweenKeepAliveRequests) 
     close(second_client);
 }
 
+// Test 24: Handle multiple sequential requests on one keep-alive connection
+TEST_F(ServerIntegrationTests, HandlesMultipleSequentialKeepAliveRequests) {
+    int client_fd = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_NE(client_fd, -1);
+
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(8080);
+    inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+
+    ASSERT_EQ(
+        connect(client_fd, reinterpret_cast<sockaddr*>(&address),
+                sizeof(address)),
+        0
+    );
+
+    // Request 1: Keep the connection alive.
+    std::string response1 = sendAndReceiveResponse(
+        client_fd,
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "\r\n"
+    );
+
+    ASSERT_NE(response1.find("200 OK"), std::string::npos);
+    ASSERT_NE(response1.find("Hello there!"), std::string::npos);
+    ASSERT_NE(response1.find("Connection: keep-alive"), std::string::npos);
+
+    // Request 2: Keep the connection alive again.
+    std::string response2 = sendAndReceiveResponse(
+        client_fd,
+        "GET / HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "\r\n"
+    );
+
+    ASSERT_NE(response2.find("200 OK"), std::string::npos);
+    ASSERT_NE(response2.find("Welcome to my C++ server!"), std::string::npos);
+    ASSERT_NE(response2.find("Connection: keep-alive"), std::string::npos);
+
+    // Request 3: Explicitly close the connection.
+    std::string response3 = sendAndReceiveResponse(
+        client_fd,
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Connection: close\r\n"
+        "\r\n"
+    );
+
+    EXPECT_NE(response3.find("200 OK"), std::string::npos);
+    EXPECT_NE(response3.find("Hello there!"), std::string::npos);
+    EXPECT_NE(response3.find("Connection: close"), std::string::npos);
+
+    // Verify that the server closed the connection.
+    char buffer;
+    EXPECT_EQ(recv(client_fd, &buffer, 1, 0), 0);
+
+    close(client_fd);
+}
+
