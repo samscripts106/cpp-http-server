@@ -2935,3 +2935,81 @@ TEST_F(ServerIntegrationTests, HandlesPipelinedRequestsWithRequestBody) {
     close(client_fd);
 }
 
+// Test 54: Verifies that HTTP-like content inside a request body is not parsed as a separate request.
+TEST_F(ServerIntegrationTests, PreservesHttpLikeContentInsideRequestBody) {
+    int client_fd = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_NE(client_fd, -1);
+
+    sockaddr_in server_address{};
+    server_address.sin_family = AF_INET;
+    server_address.sin_port = htons(8080);
+    server_address.sin_addr.s_addr = inet_addr("127.0.0.1");
+
+    ASSERT_EQ(
+        connect(client_fd,
+                reinterpret_cast<sockaddr*>(&server_address),
+                sizeof(server_address)),
+        0
+    );
+
+    // This text resembles a valid HTTP request, but it is part of the POST body.
+    std::string body =
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "\r\n";
+
+    std::string first_request =
+        "POST /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Content-Length: " + std::to_string(body.size()) + "\r\n"
+        "\r\n" + body;
+
+    // A genuine second request follows the POST body.
+    std::string second_request =
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Connection: close\r\n"
+        "\r\n";
+
+    std::string combined_request = first_request + second_request;
+
+    // Send both requests together.
+    size_t total_sent = 0;
+
+    while (total_sent < combined_request.size()) {
+        ssize_t bytes_sent = send(
+            client_fd,
+            combined_request.c_str() + total_sent,
+            combined_request.size() - total_sent,
+            0
+        );
+
+        ASSERT_GT(bytes_sent, 0);
+        total_sent += static_cast<size_t>(bytes_sent);
+    }
+
+    // Read both responses until the server closes the connection.
+    std::string response;
+    char buffer[1024];
+
+    ssize_t bytes_received;
+
+    while ((bytes_received = recv(client_fd, buffer, sizeof(buffer), 0)) > 0) {
+        response.append(buffer, bytes_received);
+    }
+
+    EXPECT_EQ(bytes_received, 0);
+
+    // Exactly two responses should exist: one for POST and one for GET.
+    size_t first_status = response.find("200 OK");
+    ASSERT_NE(first_status, std::string::npos);
+
+    size_t second_status = response.find("200 OK", first_status + 1);
+    EXPECT_NE(second_status, std::string::npos);
+
+    // The POST response should contain the complete HTTP-like body.
+    EXPECT_NE(response.find("Received: " + body), std::string::npos);
+
+    close(client_fd);
+}
+
