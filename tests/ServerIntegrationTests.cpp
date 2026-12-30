@@ -1293,3 +1293,78 @@ TEST_F(ServerIntegrationTests, HandlesConcurrentKeepAliveConnections) {
     }
 }
 
+// Test 28: Ensure idle keep-alive connections don't block other clients
+TEST_F(ServerIntegrationTests, IdleKeepAliveConnectionDoesNotBlockOtherClients) {
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(8080);
+    inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+
+    // Client A connects and sends a request.
+    int first_client = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_NE(first_client, -1);
+
+    ASSERT_EQ(
+        connect(first_client, reinterpret_cast<sockaddr*>(&address),
+                sizeof(address)),
+        0
+    );
+
+    std::string first_response = sendAndReceiveResponse(
+        first_client,
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "\r\n"
+    );
+
+    ASSERT_NE(first_response.find("200 OK"), std::string::npos);
+    ASSERT_NE(first_response.find("Connection: keep-alive"), std::string::npos);
+
+    // Client A is now idle, keeping its connection open.
+
+    // Client B connects while Client A is idle.
+    int second_client = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_NE(second_client, -1);
+
+    timeval timeout{};
+    timeout.tv_sec = 3;
+
+    ASSERT_EQ(
+        setsockopt(second_client, SOL_SOCKET, SO_RCVTIMEO,
+                   &timeout, sizeof(timeout)),
+        0
+    );
+
+    ASSERT_EQ(
+        connect(second_client, reinterpret_cast<sockaddr*>(&address),
+                sizeof(address)),
+        0
+    );
+
+    auto start = std::chrono::steady_clock::now();
+
+    std::string second_response = sendAndReceiveResponse(
+        second_client,
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Connection: close\r\n"
+        "\r\n"
+    );
+
+    auto elapsed = std::chrono::steady_clock::now() - start;
+
+    EXPECT_NE(second_response.find("200 OK"), std::string::npos);
+    EXPECT_NE(second_response.find("Hello there!"), std::string::npos);
+
+    // Client B should not have to wait for Client A's 10-second timeout.
+    EXPECT_LT(
+        std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count(),
+        2000
+    );
+
+    close(second_client);
+
+    // Release Client A.
+    close(first_client);
+}
+
