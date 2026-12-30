@@ -1423,3 +1423,67 @@ TEST_F(ServerIntegrationTests, HandlesRequestAfterShortIdlePeriod) {
     close(client_fd);
 }
 
+// Test 30: Reset keep-alive timeout after every successful request
+TEST_F(ServerIntegrationTests, ResetsKeepAliveTimeoutAfterEachRequest) {
+    int client_fd = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_NE(client_fd, -1);
+
+    timeval timeout{};
+    timeout.tv_sec = 5;
+
+    ASSERT_EQ(
+        setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO,
+                   &timeout, sizeof(timeout)),
+        0
+    );
+
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(8080);
+    inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+
+    ASSERT_EQ(
+        connect(client_fd, reinterpret_cast<sockaddr*>(&address),
+                sizeof(address)),
+        0
+    );
+
+    // Request 1.
+    std::string response1 = sendAndReceiveResponse(
+        client_fd,
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "\r\n"
+    );
+
+    ASSERT_NE(response1.find("200 OK"), std::string::npos);
+
+    std::this_thread::sleep_for(std::chrono::seconds(6));
+
+    // Request 2.
+    std::string response2 = sendAndReceiveResponse(
+        client_fd,
+        "GET / HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "\r\n"
+    );
+
+    ASSERT_NE(response2.find("200 OK"), std::string::npos);
+
+    std::this_thread::sleep_for(std::chrono::seconds(6));
+
+    // Request 3 closes the connection.
+    std::string response3 = sendAndReceiveResponse(
+        client_fd,
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Connection: close\r\n"
+        "\r\n"
+    );
+
+    EXPECT_NE(response3.find("200 OK"), std::string::npos);
+    EXPECT_NE(response3.find("Connection: close"), std::string::npos);
+
+    close(client_fd);
+}
+
