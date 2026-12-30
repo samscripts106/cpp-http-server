@@ -2858,3 +2858,80 @@ TEST_F(ServerIntegrationTests, RejectsBodyOneByteOverMaximumSize) {
     close(client_fd);
 }
 
+// Test 53: Verifies that a pipelined request following a POST body is handled correctly.
+TEST_F(ServerIntegrationTests, HandlesPipelinedRequestsWithRequestBody) {
+    int client_fd = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_NE(client_fd, -1);
+
+    sockaddr_in server_address{};
+    server_address.sin_family = AF_INET;
+    server_address.sin_port = htons(8080);
+    server_address.sin_addr.s_addr = inet_addr("127.0.0.1");
+
+    ASSERT_EQ(
+        connect(client_fd,
+                reinterpret_cast<sockaddr*>(&server_address),
+                sizeof(server_address)),
+        0
+    );
+
+    // First request: POST with a five-byte body.
+    std::string first_request =
+        "POST /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Content-Length: 5\r\n"
+        "\r\n"
+        "Hello";
+
+    // Second request: GET, asking the server to close afterwards.
+    std::string second_request =
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Connection: close\r\n"
+        "\r\n";
+
+    // Send both requests together to simulate HTTP pipelining.
+    std::string combined_request = first_request + second_request;
+
+    size_t total_sent = 0;
+
+    while (total_sent < combined_request.size()) {
+        ssize_t bytes_sent = send(
+            client_fd,
+            combined_request.c_str() + total_sent,
+            combined_request.size() - total_sent,
+            0
+        );
+
+        ASSERT_GT(bytes_sent, 0);
+        total_sent += static_cast<size_t>(bytes_sent);
+    }
+
+    // Read until the server closes the connection after the second response.
+    std::string response;
+    char buffer[1024];
+
+    ssize_t bytes_received;
+
+    while ((bytes_received = recv(client_fd, buffer, sizeof(buffer), 0)) > 0) {
+        response.append(buffer, bytes_received);
+    }
+
+    EXPECT_EQ(bytes_received, 0);
+
+    // Both requests should receive successful responses.
+    size_t first_status = response.find("200 OK");
+    ASSERT_NE(first_status, std::string::npos);
+
+    size_t second_status = response.find("200 OK", first_status + 1);
+    EXPECT_NE(second_status, std::string::npos);
+
+    // Verify that the POST body was processed.
+    EXPECT_NE(response.find("Received: Hello"), std::string::npos);
+
+    // Verify that the second GET request was processed.
+    EXPECT_NE(response.find("Hello there!"), std::string::npos);
+
+    close(client_fd);
+}
+
