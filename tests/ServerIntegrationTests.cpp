@@ -3200,3 +3200,50 @@ TEST_F(ServerIntegrationTests, HandlesHeaderTerminatorSplitAcrossChunks) {
 
     close(client_fd);
 }
+
+// Test 58: Verifies that a POST request with a zero-length body is handled correctly.
+TEST_F(ServerIntegrationTests, HandlesPostRequestWithZeroLengthBody) {
+    int client_fd = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_NE(client_fd, -1);
+
+    sockaddr_in server_address{};
+    server_address.sin_family = AF_INET;
+    server_address.sin_port = htons(8080);
+    server_address.sin_addr.s_addr = inet_addr("127.0.0.1");
+
+    ASSERT_EQ(
+        connect(client_fd,
+                reinterpret_cast<sockaddr*>(&server_address),
+                sizeof(server_address)),
+        0
+    );
+
+    std::string request =
+        "POST /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Content-Length: 0\r\n"
+        "Connection: close\r\n"
+        "\r\n";
+
+    // Send the complete request.
+    ASSERT_EQ(
+        send(client_fd, request.c_str(), request.size(), 0),
+        static_cast<ssize_t>(request.size())
+    );
+
+    // Receive the response.
+    std::string response;
+    char buffer[1024];
+
+    ssize_t bytes_received;
+
+    while ((bytes_received = recv(client_fd, buffer, sizeof(buffer), 0)) > 0) {
+        response.append(buffer, bytes_received);
+    }
+
+    EXPECT_EQ(bytes_received, 0);
+    EXPECT_NE(response.find("200 OK"), std::string::npos);
+    EXPECT_NE(response.find("Received: "), std::string::npos);
+
+    close(client_fd);
+}
