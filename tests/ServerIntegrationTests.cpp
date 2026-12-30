@@ -915,4 +915,71 @@ TEST_F(ServerIntegrationTests, ClosesIdleKeepAliveConnectionAfterTimeout) {
     close(client_fd);
 }
 
+// Test 22: Return 408 when the second request on a keep-alive connection is incomplete
+TEST_F(ServerIntegrationTests, Returns408ForIncompleteSecondRequestOnKeepAliveConnection) {
+    int client_fd = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_NE(client_fd, -1);
+
+    // Allow slightly more than the server's 10-second request timeout.
+    timeval timeout{};
+    timeout.tv_sec = 12;
+
+    ASSERT_EQ(
+        setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO,
+                   &timeout, sizeof(timeout)),
+        0
+    );
+
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(8080);
+    inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+
+    ASSERT_EQ(
+        connect(client_fd, reinterpret_cast<sockaddr*>(&address),
+                sizeof(address)),
+        0
+    );
+
+    // First request is complete and should keep the connection alive.
+    std::string first_response = sendAndReceiveResponse(
+        client_fd,
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "\r\n"
+    );
+
+    ASSERT_NE(first_response.find("200 OK"), std::string::npos);
+    ASSERT_NE(first_response.find("Connection: keep-alive"), std::string::npos);
+
+    // Start a second request, but deliberately omit the final CRLF.
+    std::string incomplete_request =
+        "GET / HTTP/1.1\r\n"
+        "Host: localhost\r\n";
+
+    ASSERT_EQ(
+        send(client_fd, incomplete_request.c_str(),
+             incomplete_request.size(), 0),
+        static_cast<ssize_t>(incomplete_request.size())
+    );
+
+    // The server should return 408 and then close the connection.
+    std::string second_response;
+    char buffer[1024];
+
+    while (true) {
+        ssize_t bytes_received = recv(client_fd, buffer, sizeof(buffer), 0);
+
+        if (bytes_received <= 0) {
+            break;
+        }
+
+        second_response.append(buffer, bytes_received);
+    }
+
+    EXPECT_NE(second_response.find("408 Request Timeout"), std::string::npos);
+    EXPECT_NE(second_response.find("Connection: close"), std::string::npos);
+
+    close(client_fd);
+}
 
