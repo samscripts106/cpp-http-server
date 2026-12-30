@@ -3144,3 +3144,59 @@ TEST_F(ServerIntegrationTests, HandlesHeadersReceivedInMultipleChunks) {
     close(client_fd);
 }
 
+// Test 57: Verifies that a header terminator split across TCP chunks is detected correctly.
+TEST_F(ServerIntegrationTests, HandlesHeaderTerminatorSplitAcrossChunks) {
+    int client_fd = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_NE(client_fd, -1);
+
+    sockaddr_in server_address{};
+    server_address.sin_family = AF_INET;
+    server_address.sin_port = htons(8080);
+    server_address.sin_addr.s_addr = inet_addr("127.0.0.1");
+
+    ASSERT_EQ(
+        connect(client_fd,
+                reinterpret_cast<sockaddr*>(&server_address),
+                sizeof(server_address)),
+        0
+    );
+
+    // Send all headers except the final two CRLF bytes.
+    std::string first_chunk =
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n";
+
+    std::string second_chunk = "\r";
+    std::string third_chunk = "\n";
+
+    ASSERT_EQ(
+        send(client_fd, first_chunk.c_str(), first_chunk.size(), 0),
+        static_cast<ssize_t>(first_chunk.size())
+    );
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    // Send the first byte of the final CRLF.
+    ASSERT_EQ(send(client_fd, second_chunk.c_str(), second_chunk.size(), 0), 1);
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    // Complete the header terminator.
+    ASSERT_EQ(send(client_fd, third_chunk.c_str(), third_chunk.size(), 0), 1);
+
+    // Receive the response until the server closes the connection.
+    std::string response;
+    char buffer[1024];
+
+    ssize_t bytes_received;
+
+    while ((bytes_received = recv(client_fd, buffer, sizeof(buffer), 0)) > 0) {
+        response.append(buffer, bytes_received);
+    }
+
+    EXPECT_EQ(bytes_received, 0);
+    EXPECT_NE(response.find("200 OK"), std::string::npos);
+    EXPECT_NE(response.find("Hello there!"), std::string::npos);
+
+    close(client_fd);
+}
