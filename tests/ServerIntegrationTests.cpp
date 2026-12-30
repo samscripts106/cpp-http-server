@@ -1555,3 +1555,76 @@ TEST_F(ServerIntegrationTests, Returns408ForIncompleteBodyOnKeepAliveConnection)
     close(client_fd);
 }
 
+// Test 32: Verifies that a client disconnecting during an incomplete request
+// body on a keep-alive connection does not affect other client connections.
+TEST_F(ServerIntegrationTests, HandlesClientDisconnectDuringIncompleteBody) {
+    // Connect the first client.
+    int first_client_fd = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_NE(first_client_fd, -1);
+
+    sockaddr_in server_address{};
+    server_address.sin_family = AF_INET;
+    server_address.sin_port = htons(8080);
+    server_address.sin_addr.s_addr = inet_addr("127.0.0.1");
+
+    ASSERT_EQ(
+        connect(first_client_fd,
+                reinterpret_cast<sockaddr*>(&server_address),
+                sizeof(server_address)),
+        0
+    );
+
+    // Send a complete request and establish a keep-alive connection.
+    std::string first_request =
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "\r\n";
+
+    std::string first_response =
+        sendAndReceiveResponse(first_client_fd, first_request);
+
+    ASSERT_NE(first_response.find("200 OK"), std::string::npos);
+    ASSERT_NE(first_response.find("Connection: keep-alive"), std::string::npos);
+
+    // Send an incomplete POST request body.
+    std::string incomplete_request =
+        "POST /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Content-Length: 20\r\n"
+        "\r\n"
+        "Hi";
+
+    ASSERT_EQ(
+        send(first_client_fd, incomplete_request.c_str(),
+             incomplete_request.size(), 0),
+        static_cast<ssize_t>(incomplete_request.size())
+    );
+
+    // Disconnect before sending the remaining body bytes.
+    close(first_client_fd);
+
+    // A second client should still be able to communicate with the server.
+    int second_client_fd = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_NE(second_client_fd, -1);
+
+    ASSERT_EQ(
+        connect(second_client_fd,
+                reinterpret_cast<sockaddr*>(&server_address),
+                sizeof(server_address)),
+        0
+    );
+
+    std::string second_request =
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Connection: close\r\n"
+        "\r\n";
+
+    std::string second_response =
+        sendAndReceiveResponse(second_client_fd, second_request);
+
+    EXPECT_NE(second_response.find("200 OK"), std::string::npos);
+
+    close(second_client_fd);
+}
+
