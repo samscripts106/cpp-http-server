@@ -1099,3 +1099,61 @@ TEST_F(ServerIntegrationTests, HandlesMultipleSequentialKeepAliveRequests) {
     close(client_fd);
 }
 
+// Test 25: Handle repeated client disconnects without affecting the server
+TEST_F(ServerIntegrationTests, HandlesRepeatedClientDisconnects) {
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(8080);
+    inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+
+    // Repeatedly connect, send a request, receive the response,
+    // and disconnect without sending another request.
+    for (int i = 0; i < 10; ++i) {
+        int client_fd = socket(AF_INET, SOCK_STREAM, 0);
+        ASSERT_NE(client_fd, -1);
+
+        ASSERT_EQ(
+            connect(client_fd, reinterpret_cast<sockaddr*>(&address),
+                    sizeof(address)),
+            0
+        );
+
+        std::string response = sendAndReceiveResponse(
+            client_fd,
+            "GET /hello HTTP/1.1\r\n"
+            "Host: localhost\r\n"
+            "\r\n"
+        );
+
+        EXPECT_NE(response.find("200 OK"), std::string::npos);
+        EXPECT_NE(response.find("Connection: keep-alive"), std::string::npos);
+
+        // Disconnect while the server is waiting for the next request.
+        close(client_fd);
+    }
+
+    // Verify that the server remains responsive after all disconnects.
+    int final_client = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_NE(final_client, -1);
+
+    ASSERT_EQ(
+        connect(final_client, reinterpret_cast<sockaddr*>(&address),
+                sizeof(address)),
+        0
+    );
+
+    std::string final_response = sendAndReceiveResponse(
+        final_client,
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Connection: close\r\n"
+        "\r\n"
+    );
+
+    EXPECT_NE(final_response.find("200 OK"), std::string::npos);
+    EXPECT_NE(final_response.find("Hello there!"), std::string::npos);
+    EXPECT_NE(final_response.find("Connection: close"), std::string::npos);
+
+    close(final_client);
+}
+
