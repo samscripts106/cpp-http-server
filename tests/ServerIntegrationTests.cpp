@@ -1628,3 +1628,83 @@ TEST_F(ServerIntegrationTests, HandlesClientDisconnectDuringIncompleteBody) {
     close(second_client_fd);
 }
 
+// Test 33: Verifies that multiple clients with incomplete request bodies
+// do not prevent the server from handling another client's request.
+TEST_F(ServerIntegrationTests, HandlesConcurrentIncompleteRequests) {
+    sockaddr_in server_address{};
+    server_address.sin_family = AF_INET;
+    server_address.sin_port = htons(8080);
+    server_address.sin_addr.s_addr = inet_addr("127.0.0.1");
+
+    // Connect two clients and send incomplete POST requests.
+    int first_client_fd = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_NE(first_client_fd, -1);
+
+    ASSERT_EQ(
+        connect(first_client_fd,
+                reinterpret_cast<sockaddr*>(&server_address),
+                sizeof(server_address)),
+        0
+    );
+
+    int second_client_fd = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_NE(second_client_fd, -1);
+
+    ASSERT_EQ(
+        connect(second_client_fd,
+                reinterpret_cast<sockaddr*>(&server_address),
+                sizeof(server_address)),
+        0
+    );
+
+    // Both clients declare 20 bytes but send only 2 bytes.
+    std::string incomplete_request =
+        "POST /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Content-Length: 20\r\n"
+        "\r\n"
+        "Hi";
+
+    ASSERT_EQ(
+        send(first_client_fd, incomplete_request.c_str(),
+              incomplete_request.size(), 0),
+        static_cast<ssize_t>(incomplete_request.size())
+    );
+
+    ASSERT_EQ(
+        send(second_client_fd, incomplete_request.c_str(),
+              incomplete_request.size(), 0),
+        static_cast<ssize_t>(incomplete_request.size())
+    );
+
+    // Give the server time to begin processing both incomplete requests.
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+    // A third client should still receive a successful response.
+    int third_client_fd = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_NE(third_client_fd, -1);
+
+    ASSERT_EQ(
+        connect(third_client_fd,
+                reinterpret_cast<sockaddr*>(&server_address),
+                sizeof(server_address)),
+        0
+    );
+
+    std::string valid_request =
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Connection: close\r\n"
+        "\r\n";
+
+    std::string response =
+        sendAndReceiveResponse(third_client_fd, valid_request);
+
+    EXPECT_NE(response.find("200 OK"), std::string::npos);
+
+    // Close the incomplete connections.
+    close(first_client_fd);
+    close(second_client_fd);
+    close(third_client_fd);
+}
+
