@@ -1826,3 +1826,62 @@ TEST_F(ServerIntegrationTests, Returns413ForOversizedSecondRequestBodyOnKeepAliv
     close(client_fd);
 }
 
+// Test 36: Verifies that unsupported Transfer-Encoding on a second
+// keep-alive request returns 501 and closes the connection.
+TEST_F(ServerIntegrationTests, Returns501ForTransferEncodingOnKeepAliveConnection) {
+    int client_fd = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_NE(client_fd, -1);
+
+    sockaddr_in server_address{};
+    server_address.sin_family = AF_INET;
+    server_address.sin_port = htons(8080);
+    server_address.sin_addr.s_addr = inet_addr("127.0.0.1");
+
+    ASSERT_EQ(
+        connect(client_fd,
+                reinterpret_cast<sockaddr*>(&server_address),
+                sizeof(server_address)),
+        0
+    );
+
+    // First request: establish a keep-alive connection.
+    std::string first_request =
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "\r\n";
+
+    std::string first_response =
+        sendAndReceiveResponse(client_fd, first_request);
+
+    ASSERT_NE(first_response.find("200 OK"), std::string::npos);
+    ASSERT_NE(first_response.find("Connection: keep-alive"), std::string::npos);
+
+    // Second request: send an unsupported Transfer-Encoding header.
+    std::string second_request =
+        "POST /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Transfer-Encoding: chunked\r\n"
+        "\r\n";
+
+    ASSERT_EQ(
+        send(client_fd, second_request.c_str(),
+             second_request.size(), 0),
+        static_cast<ssize_t>(second_request.size())
+    );
+
+    // Read the error response until the server closes the connection.
+    std::string second_response;
+    char buffer[1024];
+    ssize_t bytes_received;
+
+    while ((bytes_received = recv(client_fd, buffer, sizeof(buffer), 0)) > 0) {
+        second_response.append(buffer, bytes_received);
+    }
+
+    EXPECT_NE(second_response.find("501 Not Implemented"), std::string::npos);
+    EXPECT_NE(second_response.find("Connection: close"), std::string::npos);
+    EXPECT_EQ(bytes_received, 0);
+
+    close(client_fd);
+}
+
