@@ -2603,3 +2603,73 @@ TEST_F(ServerIntegrationTests, Returns431ForOversizedHeadersOnKeepAliveConnectio
     close(client_fd);
 }
 
+// Test 49: Verifies that headers exactly at the 16 KB limit are accepted.
+TEST_F(ServerIntegrationTests, AcceptsHeadersAtMaximumAllowedSize) {
+    int client_fd = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_NE(client_fd, -1);
+
+    sockaddr_in server_address{};
+    server_address.sin_family = AF_INET;
+    server_address.sin_port = htons(8080);
+    server_address.sin_addr.s_addr = inet_addr("127.0.0.1");
+
+    ASSERT_EQ(
+        connect(client_fd,
+                reinterpret_cast<sockaddr*>(&server_address),
+                sizeof(server_address)),
+        0
+    );
+
+    // Calculate the padding needed to make the complete header block 16 KB.
+    const size_t max_header_size = 16 * 1024;
+
+    std::string request_start =
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "X-Fill: ";
+
+    std::string request_end = "\r\n\r\n";
+
+    size_t padding_size =
+        max_header_size - request_start.size() - request_end.size();
+
+    std::string request =
+        request_start + std::string(padding_size, 'A') + request_end;
+
+    ASSERT_EQ(request.size(), max_header_size);
+
+    // Send the complete request.
+    size_t total_sent = 0;
+
+    while (total_sent < request.size()) {
+        ssize_t bytes_sent = send(
+            client_fd,
+            request.c_str() + total_sent,
+            request.size() - total_sent,
+            0
+        );
+
+        ASSERT_GT(bytes_sent, 0);
+        total_sent += static_cast<size_t>(bytes_sent);
+    }
+
+    // Receive the server response.
+    std::string response;
+    char buffer[1024];
+
+    ssize_t bytes_received;
+    while ((bytes_received = recv(client_fd, buffer, sizeof(buffer), 0)) > 0) {
+        response.append(buffer, bytes_received);
+
+        // We only need the first complete HTTP response.
+        if (response.find("\r\n\r\n") != std::string::npos) {
+            break;
+        }
+    }
+
+    EXPECT_NE(response.find("200 OK"), std::string::npos);
+    EXPECT_NE(response.find("Hello there!"), std::string::npos);
+
+    close(client_fd);
+}
+
