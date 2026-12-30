@@ -3247,3 +3247,63 @@ TEST_F(ServerIntegrationTests, HandlesPostRequestWithZeroLengthBody) {
 
     close(client_fd);
 }
+
+// Test 59: Verifies that a request containing many valid headers is processed correctly.
+TEST_F(ServerIntegrationTests, HandlesRequestWithLargeNumberOfHeaders) {
+    int client_fd = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_NE(client_fd, -1);
+
+    sockaddr_in server_address{};
+    server_address.sin_family = AF_INET;
+    server_address.sin_port = htons(8080);
+    server_address.sin_addr.s_addr = inet_addr("127.0.0.1");
+
+    ASSERT_EQ(
+        connect(client_fd,
+                reinterpret_cast<sockaddr*>(&server_address),
+                sizeof(server_address)),
+        0
+    );
+
+    // Construct a request containing 100 valid custom headers.
+    std::string request =
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n";
+
+    for (int i = 0; i < 100; ++i) {
+        request += "X-Test-" + std::to_string(i) + ": valid-value\r\n";
+    }
+
+    request += "Connection: close\r\n\r\n";
+
+    // Send the complete request.
+    size_t total_sent = 0;
+
+    while (total_sent < request.size()) {
+        ssize_t bytes_sent = send(
+            client_fd,
+            request.c_str() + total_sent,
+            request.size() - total_sent,
+            0
+        );
+
+        ASSERT_GT(bytes_sent, 0);
+        total_sent += static_cast<size_t>(bytes_sent);
+    }
+
+    // Receive the response.
+    std::string response;
+    char buffer[1024];
+
+    ssize_t bytes_received;
+
+    while ((bytes_received = recv(client_fd, buffer, sizeof(buffer), 0)) > 0) {
+        response.append(buffer, bytes_received);
+    }
+
+    EXPECT_EQ(bytes_received, 0);
+    EXPECT_NE(response.find("200 OK"), std::string::npos);
+    EXPECT_NE(response.find("Hello there!"), std::string::npos);
+
+    close(client_fd);
+}
