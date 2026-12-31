@@ -18,6 +18,8 @@
 #include <algorithm>
 #include <cctype>
 #include <sstream>
+#include <memory>
+#include <cstring>
 
 constexpr size_t MAX_HEADER_SIZE = 16 * 1024; // 16KB header limit 
 
@@ -178,9 +180,14 @@ void Server::handleClient(int client_fd) {
 
 // SEQUENTIAL HANDLING OF MULTIPLE CLIENTS
 void Server::start() {
-    int server_fd = createListeningSocket("127.0.0.1", 8080, 5);
+    Socket server_socket = createListeningSocket("127.0.0.1", 8080, 5);
 
-    if (server_fd == -1) return;
+    if (!server_socket) {
+        std::cerr << "Failed to create listening socket\n";
+        return;
+    }
+
+    int server_fd = server_socket.get();
 
     std::cout << "Server listening on 127.0.0.1:8080\n";
 
@@ -194,7 +201,6 @@ void Server::start() {
     if (sigaction(SIGINT, &shutdown_action, nullptr) == -1 ||
         sigaction(SIGTERM, &shutdown_action, nullptr) == -1) {
         perror("sigaction");
-        close(server_fd);
         return;
     }
 
@@ -209,7 +215,6 @@ void Server::start() {
     if (mask_result != 0) {
         std::cerr << "Failed to unblock shutdown signals: "
                 << std::strerror(mask_result) << '\n';
-        close(server_fd);
         return;
     }
 
@@ -253,42 +258,38 @@ void Server::start() {
             continue;
         }
 
-        // Submit the client connection to the thread pool
-        // Both the paths close the client socket exactly once. accepted sockets are closed by their worker & rejected sockets are closed by the main server thread
-        bool accepted = thread_pool.enqueue([this, client_fd]() {
-            handleClient(client_fd);
-            close(client_fd);
+        // Immediately take ownership of the accepted client socket.
+        Socket accepted_socket(client_fd);
+
+        // Share the Socket object with the worker task.
+        // std::function requires a copyable lambda in our C++17 ThreadPool.
+        auto client_socket = std::make_shared<Socket>(
+            std::move(accepted_socket)
+        );
+
+        // Submit the client connection to the thread pool.
+        bool accepted = thread_pool.enqueue([this, client_socket]() {
+            handleClient(client_socket->get());
         });
 
-        // If the task queue is full, reject the connection
         if (!accepted) {
             HttpResponse response;
             response.status_code = 503;
             response.status_message = "Service Unavailable";
             response.body = "Server is currently overloaded";
 
-            // Set a short send timeout for the rejection response
             timeval timeout{};
             timeout.tv_sec = 5;
 
-            setsockopt(
-                client_fd,
-                SOL_SOCKET,
-                SO_SNDTIMEO,
-                &timeout,
-                sizeof(timeout)
-            );
+            int fd = client_socket->get();
 
-            sendAll(client_fd, response.toString());
-
-            close(client_fd);
+            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+            sendAll(fd, response.toString());
 
             std::cerr << "Connection rejected: task queue is full\n";
         }
     }
-    // Close the listening socket after accepting connections has stopped.
-    close(server_fd);
-
+    
     std::cout << "Server stopped accepting connections.\n";
 }
 

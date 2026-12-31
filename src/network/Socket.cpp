@@ -5,45 +5,87 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <unistd.h>
+#include <utility>
 
-//CREATES AND PREPARES THE LISTENING SOCKET
-int createListeningSocket(const std::string& ip, int port, int backlog){ 
-    int server_fd = socket(AF_INET, SOCK_STREAM, 0); //socket() asks the OS to create a socket and returns an integer identifying it with our process (That integer is a file descriptor (FD)). This descriptor is later used to refer to this socket
+// Take ownership of the supplied file descriptor.
+Socket::Socket(int fd) noexcept : fd_(fd) {}
 
-    if(server_fd == -1){ //If socket creation fails
-        perror("socket");
-        return -1;
+// Automatically release the owned socket.
+Socket::~Socket() {
+    if (fd_ != -1) {
+        close(fd_);
     }
+}
+
+// Transfer ownership from another socket.
+Socket::Socket(Socket&& other) noexcept : fd_(other.fd_) {
+    other.fd_ = -1;
+}
+
+// Release the current socket and take ownership of another.
+Socket& Socket::operator=(Socket&& other) noexcept {
+    if (this != &other) {
+        if (fd_ != -1) {
+            close(fd_);
+        }
+
+        fd_ = other.fd_;
+        other.fd_ = -1;
+    }
+
+    return *this;
+}
+
+// Return the underlying file descriptor without transferring ownership.
+int Socket::get() const noexcept {
+    return fd_;
+}
+
+// Check whether this object owns a valid descriptor.
+Socket::operator bool() const noexcept {
+    return fd_ != -1;
+}
+
+// Creates and prepares the listening socket using RAII.
+Socket createListeningSocket(const std::string& ip, int port, int backlog) {
+
+    int server_fd = socket(AF_INET, SOCK_STREAM, 0);
+
+    if (server_fd == -1) {
+        perror("socket");
+        return Socket();
+    }
+
+    // Immediately transfer ownership to the RAII object.
+    Socket server_socket(server_fd);
 
     int opt = 1;
-    if(setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt)) == -1){ //setsockopt() configures an option on the socket. If this op fails, we close the already created socket before exiting
+
+    if (setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt)) == -1) {
         perror("setsockopt");
-        close(server_fd);
-        return -1;
+        return Socket();
     }
 
-    //Describing the server's IP address & port
+    // Configure the server's IP address and port.
     sockaddr_in address{};
-    address.sin_family = AF_INET; //this address uses IPV4
-    address.sin_port = htons(port); //the server will use port 8080
+    address.sin_family = AF_INET;
+    address.sin_port = htons(port);
 
-    if(inet_pton(AF_INET, ip.c_str(), &address.sin_addr) != 1){ //inet_ptons converts the human readable IP address "127.0.0.1" into the binary representation req by the socket API
+    if (inet_pton(AF_INET, ip.c_str(), &address.sin_addr) != 1) {
         std::cerr << "Invalid server IP address\n";
-        close(server_fd);
-        return -1;
+        return Socket();
     }
 
-    if(bind(server_fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == -1){ //bind() associates the socket with a local IP address & port
+    if (bind(server_fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == -1) {
         perror("bind");
-        close(server_fd);
-        return -1;
+        return Socket();
     }
 
-    if(listen(server_fd, backlog) == -1){ //listen() changes the socket into a passive listening socket that can accept incoming connection reqs (5 is the requested backlog value for pending connections)
+    if (listen(server_fd, backlog) == -1) {
         perror("listen");
-        close(server_fd);
-        return -1;
+        return Socket();
     }
 
-    return server_fd;
+    // Transfer ownership to the returned Socket object.
+    return server_socket;
 }
