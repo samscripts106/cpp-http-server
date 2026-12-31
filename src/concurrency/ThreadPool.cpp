@@ -2,9 +2,10 @@
 #include <stdexcept>
 #include <iostream>
 #include <exception>
+#include <utility>
 
 // Create the requested number of worker threads with the given queue capacity
-ThreadPool::ThreadPool(size_t thread_count, size_t max_queue_size)
+ThreadPool::ThreadPool(std::size_t thread_count, std::size_t max_queue_size)
     : max_queue_size(max_queue_size) {
 
     if (thread_count == 0) {
@@ -15,10 +16,31 @@ ThreadPool::ThreadPool(size_t thread_count, size_t max_queue_size)
         throw std::invalid_argument("Queue size cannot be zero");
     }
 
-    for (size_t i = 0; i < thread_count; i++) {
-        workers.emplace_back([this]() {
-            workerLoop();
-        });
+    try {
+        for (std::size_t i = 0; i < thread_count; i++) {
+            workers.emplace_back([this]() {
+                workerLoop();
+            });
+        }
+    }
+    catch (...) {
+        // Stop already-created workers if another thread cannot be created.
+        {
+            std::lock_guard<std::mutex> lock(queue_mutex);
+            stopping = true;
+        }
+
+        // Wake workers waiting on the condition variable.
+        condition.notify_all();
+
+        // Join every successfully created worker before rethrowing.
+        for (std::thread& worker : workers) {
+            if (worker.joinable()) {
+                worker.join();
+            }
+        }
+
+        throw;
     }
 }
 
@@ -43,6 +65,8 @@ ThreadPool::~ThreadPool(){
 
 // Add a new task to the shared queue
 bool ThreadPool::enqueue(std::function<void()> task) {
+    //Reject empty tasks before adding them to the queue
+    if (!task) return false;
 
     {
         std::lock_guard<std::mutex> lock(queue_mutex);

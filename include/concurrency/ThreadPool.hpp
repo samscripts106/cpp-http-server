@@ -6,11 +6,18 @@
 #include <mutex>
 #include <condition_variable>
 #include <functional>
+#include <cstddef>
 
 class ThreadPool {
 public:
-    explicit ThreadPool (size_t thread_count, size_t max_queue_size = 100);
+    explicit ThreadPool (std::size_t thread_count, std::size_t max_queue_size = 100);
     ~ThreadPool();
+
+    // A ThreadPool must not be copied or moved.
+    ThreadPool(const ThreadPool&) = delete;
+    ThreadPool& operator=(const ThreadPool&) = delete;
+    ThreadPool(ThreadPool&&) = delete;
+    ThreadPool& operator=(ThreadPool&&) = delete;
 
     // Add a task to the shared queue
     bool enqueue (std::function <void()> task); // true if the task was successfully added & false if the queue is full or shutting down
@@ -22,7 +29,7 @@ private:
     std::mutex queue_mutex; //protects the queue from concurrent access
     std::condition_variable condition; //wakes workers when tasks become available 
 
-    size_t max_queue_size;
+    std::size_t max_queue_size;
     bool stopping = false; //signals wokers to shutdown
 
     // Function executed independently by every worker

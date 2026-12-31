@@ -90,6 +90,12 @@ void Server::handleClient(int client_fd) {
         return;
     }
 
+    int no_sigpipe = 1; //Prevent SIGPIPE from terminating the server if the client disconnects 
+    if (setsockopt(client_fd, SOL_SOCKET, SO_NOSIGPIPE, &no_sigpipe, sizeof(no_sigpipe)) == -1){
+        perror("setsockopt SO_NOSIGPIPE");
+        return;
+    }
+
     // Stores bytes belonging to subsequent requests
     std::string pending_data;
 
@@ -383,6 +389,15 @@ RequestReadResult Server::readRequest(int client_fd, std::string& pending_data) 
             result.status_message = "Request Header Fields Too Large";
             return result;
         }
+    }
+
+    // Validate header size even when complete headers were already present
+    // in pending_data from a previous pipelined request.
+    if (header_end + 4 > MAX_HEADER_SIZE) {
+        std::cerr << "HTTP headers exceed maximum allowed size\n";
+        result.status_code = 431;
+        result.status_message = "Request Header Fields Too Large";
+        return result;
     }
 
     // Phase 2: Determine expected request size using HttpParser
