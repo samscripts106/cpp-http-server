@@ -259,18 +259,18 @@ void Server::start() {
         }
 
         // Immediately take ownership of the accepted client socket.
-        Socket accepted_socket(client_fd);
+        auto client_socket = std::make_unique<Socket>(client_fd);
 
-        // Share the Socket object with the worker task.
-        // std::function requires a copyable lambda in our C++17 ThreadPool.
-        auto client_socket = std::make_shared<Socket>(
-            std::move(accepted_socket)
-        );
+        // Keep the descriptor available for the queue-rejection response.
+        int fd = client_socket->get();
 
-        // Submit the client connection to the thread pool.
-        bool accepted = thread_pool.enqueue([this, client_socket]() {
-            handleClient(client_socket->get());
+        // Create a move-only task that exclusively owns the client socket.
+        MoveOnlyTask task([this, socket = std::move(client_socket)]() {
+            handleClient(socket->get());
         });
+
+        // Submit the task to the thread pool.
+        bool accepted = thread_pool.enqueue(std::move(task));
 
         if (!accepted) {
             HttpResponse response;
@@ -280,8 +280,6 @@ void Server::start() {
 
             timeval timeout{};
             timeout.tv_sec = 5;
-
-            int fd = client_socket->get();
 
             setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
             sendAll(fd, response.toString());

@@ -2,6 +2,7 @@
 #include "concurrency/ThreadPool.hpp"
 #include <future>
 #include <atomic>
+#include <memory>
 
 // Test 1: Verify that a submitted task gets executed
 TEST(ThreadPoolTests, ExecutesSingleTask) {
@@ -123,5 +124,70 @@ TEST(ThreadPoolTests, RejectsTasksWhenQueueIsFull) {
     release_task.set_value();
 }
 
+// Test 8: Verify that the thread pool executes tasks capturing unique_ptr
+TEST(ThreadPoolTests, ExecutesMoveOnlyTask) {
+    std::atomic<int> result = 0;
+
+    {
+        ThreadPool pool(1);
+
+        auto value = std::make_unique<int>(42);
+
+        MoveOnlyTask task([value = std::move(value), &result]() {
+            result = *value;
+        });
+
+        EXPECT_FALSE(value);
+        EXPECT_TRUE(pool.enqueue(std::move(task)));
+    }
+
+    EXPECT_EQ(result, 42);
+}
 
 
+// Test 9: Verify that a rejected move-only task retains ownership
+TEST(ThreadPoolTests, PreservesRejectedMoveOnlyTask) {
+    std::promise<void> task_started;
+    std::promise<void> release_task;
+
+    std::future<void> started_signal = task_started.get_future();
+
+    std::shared_future<void> release_signal =
+        release_task.get_future().share();
+
+    std::atomic<int> result = 0;
+
+    {
+        ThreadPool pool(1, 1);
+
+        // Occupy the only worker.
+        EXPECT_TRUE(pool.enqueue([&]() {
+            task_started.set_value();
+            release_signal.wait();
+        }));
+
+        started_signal.wait();
+
+        // Fill the queue's only available slot.
+        EXPECT_TRUE(pool.enqueue([]() {}));
+
+        auto value = std::make_unique<int>(42);
+
+        MoveOnlyTask task([value = std::move(value), &result]() {
+            result = *value;
+        });
+
+        // Queue is full, so the task should be rejected.
+        EXPECT_FALSE(pool.enqueue(std::move(task)));
+
+        // The rejected task should still own its callable.
+        EXPECT_TRUE(task);
+
+        // Execute it manually to verify ownership was preserved.
+        task();
+
+        EXPECT_EQ(result, 42);
+
+        release_task.set_value();
+    }
+}

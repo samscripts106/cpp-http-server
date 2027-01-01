@@ -64,7 +64,7 @@ ThreadPool::~ThreadPool(){
 }
 
 // Add a new task to the shared queue
-bool ThreadPool::enqueue(std::function<void()> task) {
+bool ThreadPool::enqueue(MoveOnlyTask&& task) {
     //Reject empty tasks before adding them to the queue
     if (!task) return false;
 
@@ -87,7 +87,7 @@ bool ThreadPool::enqueue(std::function<void()> task) {
 // Continuously retrieve and execute tasks
 void ThreadPool::workerLoop(){
     while (true){
-        std::function<void()> task;
+        MoveOnlyTask task;
 
         {
             std::unique_lock<std::mutex> lock(queue_mutex);
