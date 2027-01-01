@@ -3,6 +3,8 @@
 #include <future>
 #include <atomic>
 #include <memory>
+#include <vector>
+#include <thread>
 
 // Test 1: Verify that a submitted task gets executed
 TEST(ThreadPoolTests, ExecutesSingleTask) {
@@ -190,4 +192,37 @@ TEST(ThreadPoolTests, PreservesRejectedMoveOnlyTask) {
 
         release_task.set_value();
     }
+}
+
+// Test 10: Verify that multiple producer threads can enqueue tasks concurrently
+TEST(ThreadPoolTests, HandlesConcurrentEnqueueing) {
+    constexpr int producer_count = 5;
+    constexpr int tasks_per_producer = 20;
+
+    std::atomic<int> completed = 0;
+
+    {
+        ThreadPool pool(4, 200);
+
+        std::vector<std::thread> producers;
+
+        for (int i = 0; i < producer_count; i++) {
+            producers.emplace_back([&]() {
+                for (int j = 0; j < tasks_per_producer; j++) {
+                    bool accepted = pool.enqueue([&]() {
+                        completed++;
+                    });
+
+                    EXPECT_TRUE(accepted);
+                }
+            });
+        }
+
+        // Wait for all producer threads to finish submitting tasks.
+        for (auto& producer : producers) {
+            producer.join();
+        }
+    }
+
+    EXPECT_EQ(completed, producer_count * tasks_per_producer);
 }

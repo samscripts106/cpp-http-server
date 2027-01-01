@@ -5,7 +5,6 @@
 #include <thread>
 #include <mutex>
 #include <condition_variable>
-#include <functional>
 #include <cstddef>
 #include "concurrency/MoveOnlyTask.hpp"
 
