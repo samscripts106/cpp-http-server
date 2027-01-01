@@ -4,6 +4,9 @@
 
 #include <sys/socket.h>
 #include <netinet/in.h>
+#include <utility>
+#include <fcntl.h>
+#include <cerrno>
 
 // Test 1: Verify that a listening socket is created successfully
 TEST(SocketTests, CreatesListeningSocket) {
@@ -44,4 +47,41 @@ TEST(SocketTests, RejectsAlreadyOccupiedPort) {
     Socket second_socket = createListeningSocket("127.0.0.1", occupied_port, 5);
 
     EXPECT_FALSE(second_socket);
+}
+
+// Test 4: Verify that move construction transfers socket ownership
+TEST(SocketTests, MoveConstructorTransfersOwnership) {
+    Socket original = createListeningSocket("127.0.0.1", 0, 5);
+    ASSERT_TRUE(original);
+
+    int original_fd = original.get();
+
+    Socket moved(std::move(original));
+
+    EXPECT_FALSE(original);
+    EXPECT_TRUE(moved);
+    EXPECT_EQ(moved.get(), original_fd);
+}
+
+// Test 5: Verify that move assignment transfers socket ownership
+TEST(SocketTests, MoveAssignmentTransfersOwnership) {
+    Socket source = createListeningSocket("127.0.0.1", 0, 5);
+    Socket destination = createListeningSocket("127.0.0.1", 0, 5);
+
+    ASSERT_TRUE(source);
+    ASSERT_TRUE(destination);
+
+    int source_fd = source.get();
+    int destination_fd = destination.get();
+
+    destination = std::move(source);
+
+    EXPECT_FALSE(source);
+    EXPECT_TRUE(destination);
+    EXPECT_EQ(destination.get(), source_fd);
+
+    // The destination's previously owned descriptor must be closed.
+    errno = 0;
+    EXPECT_EQ(fcntl(destination_fd, F_GETFD), -1);
+    EXPECT_EQ(errno, EBADF);
 }
