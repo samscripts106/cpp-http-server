@@ -138,8 +138,8 @@ TEST(HttpParserTests, RejectsInvalidContentLength) {
     EXPECT_EQ(status_code, 400);
 }
 
-// Test 9: Reject Content-Length larger than 1 MB
-TEST(HttpParserTests, RejectsOversizedContentLength) {
+// Test 9: Accept a valid Content-Length larger than the default 1 MB limit
+TEST(HttpParserTests, AcceptsLargeContentLength) {
     std::string request =
         "POST /hello HTTP/1.1\r\n"
         "Host: localhost\r\n"
@@ -155,8 +155,9 @@ TEST(HttpParserTests, RejectsOversizedContentLength) {
         content_length, status_code, status_message
     );
 
-    EXPECT_FALSE(result);
-    EXPECT_EQ(status_code, 413);
+    EXPECT_TRUE(result);
+    EXPECT_EQ(content_length, 1048577);
+    EXPECT_EQ(status_code, 0);
 }
 
 // Test 10: Reject Transfer-Encoding
@@ -374,6 +375,30 @@ TEST(HttpParserTests, RejectsDuplicateGeneralHeaders) {
         "Host: localhost\r\n"
         "Content-Type: text/plain\r\n"
         "content-type: application/json\r\n"
+        "\r\n";
+
+    HttpRequest request = parsedRequest(rawRequest);
+
+    EXPECT_FALSE(request.valid);
+}
+
+// Test 24: Reject tabs in request line
+TEST(HttpParserTests, RejectsTabsInRequestLine) {
+    std::string rawRequest =
+        "GET\t/\tHTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "\r\n";
+
+    HttpRequest request = parsedRequest(rawRequest);
+
+    EXPECT_FALSE(request.valid);
+}
+
+// Test 25: Reject multiple spaces in request line
+TEST(HttpParserTests, RejectsMultipleSpacesInRequestLine) {
+    std::string rawRequest =
+        "GET  /  HTTP/1.1\r\n"
+        "Host: localhost\r\n"
         "\r\n";
 
     HttpRequest request = parsedRequest(rawRequest);

@@ -20,8 +20,7 @@
 #include <sstream>
 #include <memory>
 #include <cstring>
-
-constexpr size_t MAX_HEADER_SIZE = 16 * 1024; // 16KB header limit 
+#include <stdexcept>
 
 // Set when the server receives a shutdown signal.
 volatile sig_atomic_t shutdown_requested = 0;
@@ -32,7 +31,31 @@ void handleShutdownSignal(int signal_number) {
 }
 
 // INITIALIZE THE SERVER WITH A FIXED-SIZE WORKER POOL
-Server::Server(size_t thread_count) : thread_pool(thread_count) {}
+Server::Server(const ServerConfig& config)
+    : config(config),
+      thread_pool(config.thread_count, config.max_queue_size) {
+
+    if (config.host.empty()) {
+        throw std::invalid_argument("Server host cannot be empty");
+    }
+
+    if (config.port < 1 || config.port > 65535) {
+        throw std::invalid_argument("Invalid server port");
+    }
+
+    if (config.backlog <= 0) {
+        throw std::invalid_argument("Backlog must be positive");
+    }
+
+    if (config.max_header_size == 0 || config.max_body_size == 0) {
+        throw std::invalid_argument("HTTP size limits must be positive");
+    }
+
+    if (config.request_timeout.count() <= 0 ||
+        config.socket_timeout.count() <= 0) {
+        throw std::invalid_argument("Timeouts must be positive");
+    }
+}
 
 bool shouldKeepAlive(const HttpRequest& request) {
     auto connection = request.headers.find("connection");
@@ -79,7 +102,7 @@ bool shouldKeepAlive(const HttpRequest& request) {
 void Server::handleClient(int client_fd) {
     // Configure receive and send timeouts for this client socket
     timeval timeout{};
-    timeout.tv_sec = 5;
+    timeout.tv_sec = config.socket_timeout.count();
     timeout.tv_usec = 0;
 
     if (setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == -1) {
@@ -180,7 +203,13 @@ void Server::handleClient(int client_fd) {
 
 // SEQUENTIAL HANDLING OF MULTIPLE CLIENTS
 void Server::start() {
-    Socket server_socket = createListeningSocket("127.0.0.1", 8080, 5);
+    shutdown_requested = 0;
+
+    Socket server_socket = createListeningSocket(
+        config.host,
+        config.port,
+        config.backlog
+    );
 
     if (!server_socket) {
         std::cerr << "Failed to create listening socket\n";
@@ -189,7 +218,8 @@ void Server::start() {
 
     int server_fd = server_socket.get();
 
-    std::cout << "Server listening on 127.0.0.1:8080\n";
+    std::cout << "Server listening on "
+          << config.host << ":" << config.port << '\n';
 
     // Configure handlers for shutdown signals.
     struct sigaction shutdown_action{};
@@ -261,6 +291,11 @@ void Server::start() {
         // Immediately take ownership of the accepted client socket.
         auto client_socket = std::make_unique<Socket>(client_fd);
 
+        // Do not submit a newly accepted connection if shutdown was requested.
+        if (shutdown_requested) {
+            break; // client_socket automatically closes the accepted socket
+        }
+
         // Keep the descriptor available for the queue-rejection response.
         int fd = client_socket->get();
 
@@ -279,7 +314,8 @@ void Server::start() {
             response.body = "Server is currently overloaded";
 
             timeval timeout{};
-            timeout.tv_sec = 5;
+            timeout.tv_sec = config.socket_timeout.count();
+            timeout.tv_usec = 0;
 
             setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
             sendAll(fd, response.toString());
@@ -305,9 +341,9 @@ RequestReadResult Server::readRequest(int client_fd, std::string& pending_data) 
     // Phase 1: Receive HTTP headers
     size_t header_end = request.find("\r\n\r\n"); //Check whether pending_data already contains complete headers.
 
-    // The entire request must arrive within 10 seconds
+    // The entire request must arrive within the configured request timeout
     const auto request_deadline =
-        std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    std::chrono::steady_clock::now() + config.request_timeout;
 
     while (header_end == std::string::npos) {
         // Calculate remaining time before the total request deadline
@@ -374,7 +410,7 @@ RequestReadResult Server::readRequest(int client_fd, std::string& pending_data) 
         header_end = request.find("\r\n\r\n");
 
         // Reject headers that exceed the configured size limit
-        if (header_end == std::string::npos && request.size() > MAX_HEADER_SIZE) {
+        if (header_end == std::string::npos && request.size() > config.max_header_size) {
             std::cerr << "HTTP headers exceed maximum allowed size\n";
             result.status_code = 431;
             result.status_message = "Request Header Fields Too Large";
@@ -382,7 +418,7 @@ RequestReadResult Server::readRequest(int client_fd, std::string& pending_data) 
         }
 
         // Also reject if the header terminator itself is beyond the limit
-        if (header_end != std::string::npos && header_end + 4 > MAX_HEADER_SIZE) {
+        if (header_end != std::string::npos && header_end + 4 > config.max_header_size) {
             std::cerr << "HTTP headers exceed maximum allowed size\n";
             result.status_code = 431;
             result.status_message = "Request Header Fields Too Large";
@@ -392,7 +428,7 @@ RequestReadResult Server::readRequest(int client_fd, std::string& pending_data) 
 
     // Validate header size even when complete headers were already present
     // in pending_data from a previous pipelined request.
-    if (header_end + 4 > MAX_HEADER_SIZE) {
+    if (header_end + 4 > config.max_header_size) {
         std::cerr << "HTTP headers exceed maximum allowed size\n";
         result.status_code = 431;
         result.status_message = "Request Header Fields Too Large";
@@ -421,6 +457,13 @@ RequestReadResult Server::readRequest(int client_fd, std::string& pending_data) 
     }
 
     result.content_length = content_length;
+
+    // Reject request bodies exceeding the configured limit
+    if (content_length > config.max_body_size) {
+        result.status_code = 413;
+        result.status_message = "Content Too Large";
+        return result;
+    }
 
     // Phase 3: Receive remaining body
     size_t body_start = header_end + 4;

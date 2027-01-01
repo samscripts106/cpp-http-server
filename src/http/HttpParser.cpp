@@ -147,13 +147,6 @@ bool extractContentLength(
                 return false;
             }
 
-            // Reject request bodies larger than 1MB
-            if (parsed_length > 1024 * 1024) {
-                status_code = 413;
-                status_message = "Content Too Large";
-                return false;
-            }
-
             content_length = parsed_length;
             found = true;
         }
@@ -184,19 +177,27 @@ HttpRequest parsedRequest(const std::string& rawRequest) {
 
     std::string request_line = rawRequest.substr(0, line_end);
 
-    std::istringstream iss(request_line);
+    // HTTP request-line components must be separated by single spaces.
+    size_t first_space = request_line.find(' ');
+    size_t second_space = request_line.find(' ', first_space + 1);
 
-    if (!(iss >> parsed_request.method >> parsed_request.path >> parsed_request.version)) {
+    if (first_space == std::string::npos ||
+        second_space == std::string::npos ||
+        first_space == 0 ||
+        second_space == first_space + 1 ||
+        second_space == request_line.size() - 1 ||
+        request_line.find(' ', second_space + 1) != std::string::npos) {
+
         std::cerr << "Invalid HTTP request line\n";
         return parsed_request;
     }
 
-    // Check for invalid extra tokens in the request line
-    std::string extra;
-    if (iss >> extra) {
-        std::cerr << "Invalid HTTP request line: extra token\n";
-        return parsed_request;
-    }
+    parsed_request.method = request_line.substr(0, first_space);
+    parsed_request.path = request_line.substr(
+        first_space + 1,
+        second_space - first_space - 1
+    );
+    parsed_request.version = request_line.substr(second_space + 1);
 
     // Validate the HTTP version
     if (parsed_request.version != "HTTP/1.1") {

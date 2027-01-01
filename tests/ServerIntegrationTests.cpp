@@ -3307,3 +3307,78 @@ TEST_F(ServerIntegrationTests, HandlesRequestWithLargeNumberOfHeaders) {
 
     close(client_fd);
 }
+
+// Test 60: Verify shutdown waits for an active client to disconnect
+TEST_F(ServerIntegrationTests, WaitsForActiveClientBeforeShutdown) {
+    ASSERT_GT(server_pid, 0);
+
+    // Connect a client to the server
+    int client_fd = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_NE(client_fd, -1);
+
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(8080);
+    inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+
+    ASSERT_EQ(
+        connect(client_fd, reinterpret_cast<sockaddr*>(&address),
+                sizeof(address)),
+        0
+    );
+
+    // Send an incomplete request so the worker remains occupied
+    std::string incomplete_request =
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n";
+
+    ASSERT_EQ(
+        send(client_fd, incomplete_request.data(),
+             incomplete_request.size(), 0),
+        static_cast<ssize_t>(incomplete_request.size())
+    );
+
+    // Give the server time to accept and assign the connection
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+    // Request graceful shutdown
+    ASSERT_EQ(kill(server_pid, SIGTERM), 0);
+
+    // The server should still be running while the client is connected
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+    int status = 0;
+    EXPECT_EQ(waitpid(server_pid, &status, WNOHANG), 0);
+
+    // Disconnect the client to allow the worker to finish
+    close(client_fd);
+
+    // Wait for the server to exit
+    bool exited = false;
+
+    for (int i = 0; i < 40; i++) {
+        pid_t result = waitpid(server_pid, &status, WNOHANG);
+
+        if (result == server_pid) {
+            exited = true;
+            break;
+        }
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+
+    // Force cleanup if graceful shutdown fails
+    if (!exited) {
+        kill(server_pid, SIGKILL);
+        waitpid(server_pid, nullptr, 0);
+    }
+
+    server_pid = -1;
+
+    EXPECT_TRUE(exited)
+        << "Server did not finish shutdown after client disconnect";
+
+    ASSERT_TRUE(exited);
+    EXPECT_TRUE(WIFEXITED(status));
+    EXPECT_EQ(WEXITSTATUS(status), 0);
+}

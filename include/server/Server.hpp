@@ -2,6 +2,7 @@
 #include <string>
 #include "router/Router.hpp"
 #include "concurrency/ThreadPool.hpp"
+#include "server/ServerConfig.hpp"
 #include <cstddef>
 
 struct RequestReadResult{
@@ -16,7 +17,7 @@ class Server{
 public:
     void start(); //manages the server life cycle
     void registerRoute(const std::string& method, const std::string& path, Router::Handler handler);
-    explicit Server(std::size_t thread_count = 4);
+    explicit Server(const ServerConfig& config = ServerConfig{});
     // A Server owns its thread pool and must have a single owner.
     Server(const Server&) = delete;
     Server& operator=(const Server&) = delete;
@@ -28,6 +29,7 @@ private:
     void handleClient(int client_fd);
     RequestReadResult readRequest(int client_fd, std::string& pending_data);
     Router router;
+    ServerConfig config;
     bool sendAll (int client_fd, const std::string& data);
     ThreadPool thread_pool;
 };
