@@ -307,16 +307,22 @@ TEST_F(ServerIntegrationTests, Returns413ForOversizedBody) {
 }
 
 // Test 8: Verify that Transfer-Encoding returns 501 Not Implemented
-TEST_F(ServerIntegrationTests, Returns501ForTransferEncoding) {
+// Test 8: Verify that the server accepts chunked request bodies
+TEST_F(ServerIntegrationTests, AcceptsChunkedTransferEncoding) {
     std::string response = sendRequest(
         "POST /hello HTTP/1.1\r\n"
         "Host: localhost\r\n"
         "Transfer-Encoding: chunked\r\n"
         "Connection: close\r\n"
         "\r\n"
+        "5\r\n"
+        "Hello\r\n"
+        "0\r\n"
+        "\r\n"
     );
 
-    EXPECT_NE(response.find("501 Not Implemented"), std::string::npos);
+    EXPECT_NE(response.find("200 OK"), std::string::npos);
+    EXPECT_NE(response.find("Received: Hello"), std::string::npos);
 }
 
 // Test 9: Verify the server survives a client disconnect during headers
@@ -1828,7 +1834,8 @@ TEST_F(ServerIntegrationTests, Returns413ForOversizedSecondRequestBodyOnKeepAliv
 
 // Test 36: Verifies that unsupported Transfer-Encoding on a second
 // keep-alive request returns 501 and closes the connection.
-TEST_F(ServerIntegrationTests, Returns501ForTransferEncodingOnKeepAliveConnection) {
+// Test 36: Verifies chunked request bodies work on keep-alive connections.
+TEST_F(ServerIntegrationTests, AcceptsChunkedTransferEncodingOnKeepAliveConnection) {
     int client_fd = socket(AF_INET, SOCK_STREAM, 0);
     ASSERT_NE(client_fd, -1);
 
@@ -1844,7 +1851,6 @@ TEST_F(ServerIntegrationTests, Returns501ForTransferEncodingOnKeepAliveConnectio
         0
     );
 
-    // First request: establish a keep-alive connection.
     std::string first_request =
         "GET /hello HTTP/1.1\r\n"
         "Host: localhost\r\n"
@@ -1856,11 +1862,15 @@ TEST_F(ServerIntegrationTests, Returns501ForTransferEncodingOnKeepAliveConnectio
     ASSERT_NE(first_response.find("200 OK"), std::string::npos);
     ASSERT_NE(first_response.find("Connection: keep-alive"), std::string::npos);
 
-    // Second request: send an unsupported Transfer-Encoding header.
     std::string second_request =
         "POST /hello HTTP/1.1\r\n"
         "Host: localhost\r\n"
         "Transfer-Encoding: chunked\r\n"
+        "Connection: close\r\n"
+        "\r\n"
+        "5\r\n"
+        "Hello\r\n"
+        "0\r\n"
         "\r\n";
 
     ASSERT_EQ(
@@ -1869,7 +1879,6 @@ TEST_F(ServerIntegrationTests, Returns501ForTransferEncodingOnKeepAliveConnectio
         static_cast<ssize_t>(second_request.size())
     );
 
-    // Read the error response until the server closes the connection.
     std::string second_response;
     char buffer[1024];
     ssize_t bytes_received;
@@ -1878,7 +1887,8 @@ TEST_F(ServerIntegrationTests, Returns501ForTransferEncodingOnKeepAliveConnectio
         second_response.append(buffer, bytes_received);
     }
 
-    EXPECT_NE(second_response.find("501 Not Implemented"), std::string::npos);
+    EXPECT_NE(second_response.find("200 OK"), std::string::npos);
+    EXPECT_NE(second_response.find("Received: Hello"), std::string::npos);
     EXPECT_NE(second_response.find("Connection: close"), std::string::npos);
     EXPECT_EQ(bytes_received, 0);
 

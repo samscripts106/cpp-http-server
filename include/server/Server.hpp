@@ -7,6 +7,7 @@
 
 struct RequestReadResult{
     std::string request; //Complete raw HTTP req
+    std::string body; // Decoded HTTP request body
     std::size_t content_length = 0; //Exact validated body length
     int status_code = 0; //0 means successfull reception
     std::string status_message; //HTTP reason phrase for an error 

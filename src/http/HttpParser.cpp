@@ -35,15 +35,14 @@ bool isValidHeaderValue (const std::string& value){
     return true; // All characters are valid
 }
 
-// Extract and validate HTTP request framing information
-bool extractContentLength(
+bool extractRequestFraming(
     const std::string& request,
     size_t header_end,
-    size_t& content_length,
+    RequestFraming& framing,
     int& status_code,
     std::string& status_message
 ) {
-    content_length = 0;
+    framing = RequestFraming{};
     status_code = 0;
     status_message.clear();
 
@@ -104,11 +103,40 @@ bool extractContentLength(
             }
         );
 
-        // Chunked transfer encoding is not implemented yet
         if (key == "transfer-encoding") {
-            status_code = 501;
-            status_message = "Not Implemented";
-            return false;
+            if (found) {
+                status_code = 400;
+                status_message = "Bad Request";
+                return false;
+            }
+
+            std::string value = line.substr(colon + 1);
+
+            size_t start = value.find_first_not_of(" \t");
+            size_t end = value.find_last_not_of(" \t");
+
+            if (start == std::string::npos) {
+                status_code = 400;
+                status_message = "Bad Request";
+                return false;
+            }
+
+            value = value.substr(start, end - start + 1);
+
+            std::transform(value.begin(), value.end(), value.begin(),
+                [](unsigned char c) {
+                    return std::tolower(c);
+                }
+            );
+
+            if (value != "chunked") {
+                status_code = 501;
+                status_message = "Not Implemented";
+                return false;
+            }
+
+            framing.type = BodyFraming::Chunked;
+            found = true;
         }
 
         // Extract Content-Length
@@ -147,14 +175,258 @@ bool extractContentLength(
                 return false;
             }
 
-            content_length = parsed_length;
+            framing.type = BodyFraming::ContentLength;
+            framing.content_length = parsed_length;
             found = true;
         }
-
         line_start = line_end + 2;
     }
-
     return true;
+}
+
+bool extractContentLength(
+    const std::string& request,
+    size_t header_end,
+    size_t& content_length,
+    int& status_code,
+    std::string& status_message
+) {
+    RequestFraming framing;
+
+    if (!extractRequestFraming(
+            request,
+            header_end,
+            framing,
+            status_code,
+            status_message
+        )) {
+        return false;
+    }
+
+    if (framing.type == BodyFraming::Chunked) {
+        status_code = 501;
+        status_message = "Not Implemented";
+        return false;
+    }
+
+    content_length = framing.content_length;
+    return true;
+}
+
+
+bool decodeChunkedBody(
+    const std::string& encoded_body,
+    std::string& decoded_body,
+    size_t max_body_size,
+    size_t& consumed_size,
+    bool& incomplete,
+    int& status_code,
+    std::string& status_message
+) {
+    decoded_body.clear();
+    status_code = 0;
+    status_message.clear();
+    incomplete = false;
+    consumed_size = 0;
+    size_t position = 0;
+
+    while (true) {
+
+        // Find the end of the chunk-size line
+        size_t line_end = encoded_body.find("\r\n", position);
+
+        if (line_end == std::string::npos) {
+            incomplete = true;
+            return false;
+        }
+
+        // Extract the hexadecimal chunk size
+        std::string size_line = encoded_body.substr(
+            position,
+            line_end - position
+        );
+
+        // Ignore chunk extensions for now
+        size_t extension_pos = size_line.find(';');
+
+        if (extension_pos != std::string::npos) {
+            size_line = size_line.substr(0, extension_pos);
+        }
+
+        if (size_line.empty()) {
+            status_code = 400;
+            status_message = "Bad Request";
+            return false;
+        }
+
+        size_t chunk_size = 0;
+
+        auto parse_result = std::from_chars(
+            size_line.data(),
+            size_line.data() + size_line.size(),
+            chunk_size,
+            16
+        );
+
+        if (parse_result.ec != std::errc{} ||
+            parse_result.ptr != size_line.data() + size_line.size()) {
+            status_code = 400;
+            status_message = "Bad Request";
+            return false;
+        }
+
+        position = line_end + 2;
+
+        // A zero-sized chunk marks the end of the body
+        if (chunk_size == 0) {
+
+            if (encoded_body.size() - position < 2) {
+                // A bare LF cannot begin a valid trailer or CRLF terminator.
+                if (position < encoded_body.size() &&
+                    encoded_body[position] == '\n') {
+
+                    status_code = 400;
+                    status_message = "Bad Request";
+                    return false;
+                }
+
+                // Other bytes may be the beginning of an incomplete trailer.
+                incomplete = true;
+                return false;
+            }
+
+            if (encoded_body.compare(position, 2, "\r\n") == 0) {
+                consumed_size = position + 2;
+                return true;
+            }
+
+            // Validate each trailer field until the final empty line
+            while (true) {
+                size_t trailer_line_end = encoded_body.find("\r\n", position);
+
+                if (trailer_line_end == std::string::npos) {
+                    incomplete = true;
+                    return false;
+                }
+
+                // An empty line terminates the trailer section
+                if (trailer_line_end == position) {
+                    position += 2;
+                    consumed_size = position;
+                    return true;
+                }
+
+                std::string trailer = encoded_body.substr(
+                    position,
+                    trailer_line_end - position
+                );
+
+                size_t colon = trailer.find(':');
+
+                if (colon == std::string::npos || colon == 0 ||
+                    trailer[colon - 1] == ' ' ||
+                    trailer[colon - 1] == '\t') {
+                    status_code = 400;
+                    status_message = "Bad Request";
+                    return false;
+                }
+
+                std::string name = trailer.substr(0, colon);
+                std::string value = trailer.substr(colon + 1);
+
+                if (!isValidHeaderName(name) ||
+                    !isValidHeaderValue(value)) {
+                    status_code = 400;
+                    status_message = "Bad Request";
+                    return false;
+                }
+
+                // These fields must not appear in trailers
+                std::transform(
+                    name.begin(),
+                    name.end(),
+                    name.begin(),
+                    [](unsigned char c) {
+                        return static_cast<char>(std::tolower(c));
+                    }
+                );
+
+                if (name == "content-length" ||
+                    name == "transfer-encoding" ||
+                    name == "host") {
+                    status_code = 400;
+                    status_message = "Bad Request";
+                    return false;
+                }
+
+                position = trailer_line_end + 2;
+            }
+        }
+
+        // Prevent decoded body from exceeding configured limit
+        if (decoded_body.size() > max_body_size ||
+            chunk_size > max_body_size - decoded_body.size()) {
+            status_code = 413;
+            status_message = "Content Too Large";
+            return false;
+        }
+
+        // Ensure the complete chunk data exists.
+        if (position > encoded_body.size() ||
+            chunk_size > encoded_body.size() - position) {
+            incomplete = true;
+            return false;
+        }
+
+        // Check whether the complete CRLF terminator exists.
+        size_t remaining = encoded_body.size() - position - chunk_size;
+
+        if (remaining < 2) {
+
+            // Only CR can begin a valid CRLF terminator.
+            if (remaining == 1 &&
+                encoded_body[position + chunk_size] != '\r') {
+
+                status_code = 400;
+                status_message = "Bad Request";
+                return false;
+            }
+
+            incomplete = true;
+            return false;
+        }
+
+        decoded_body.append(
+            encoded_body,
+            position,
+            chunk_size
+        );
+
+        position += chunk_size;
+
+        if (encoded_body.size() - position < 2) {
+            // Only CR can begin a valid chunk-data terminator.
+            if (position < encoded_body.size() &&
+                encoded_body[position] != '\r') {
+
+                status_code = 400;
+                status_message = "Bad Request";
+                return false;
+            }
+
+            incomplete = true;
+            return false;
+        }
+
+        // Every chunk's data must be followed by CRLF
+        if (encoded_body.compare(position, 2, "\r\n") != 0) {
+            status_code = 400;
+            status_message = "Bad Request";
+            return false;
+        }
+
+        position += 2;
+    }
 }
 
 HttpRequest parsedRequest(const std::string& rawRequest) {

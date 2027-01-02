@@ -180,10 +180,7 @@ void Server::handleClient(int client_fd) {
         std::cout << key << " = " << value << '\n';
     }
 
-    size_t header_end = request.find("\r\n\r\n");
-    size_t body_start = header_end + 4;
-
-    parsed_request.body = request.substr(body_start, read_result.content_length);
+    parsed_request.body = read_result.body;
 
     std::cout << "Request Body: " << parsed_request.body << '\n';
 
@@ -435,110 +432,166 @@ RequestReadResult Server::readRequest(int client_fd, std::string& pending_data) 
         return result;
     }
 
-    // Phase 2: Determine expected request size using HttpParser
-    size_t content_length = 0;
+    // Phase 2: Determine request framing using HttpParser
+    RequestFraming framing;
     int framing_status = 0;
     std::string framing_message;
 
-    if (!extractContentLength(
+    if (!extractRequestFraming(
             request,
             header_end,
-            content_length,
+            framing,
             framing_status,
             framing_message
         )) {
 
-        std::cerr << "Invalid or unsupported request framing\n";
+        std::cerr << "Invalid request framing\n";
 
         result.status_code = framing_status;
         result.status_message = framing_message;
-
         return result;
     }
 
-    result.content_length = content_length;
-
-    // Reject request bodies exceeding the configured limit
-    if (content_length > config.max_body_size) {
-        result.status_code = 413;
-        result.status_message = "Content Too Large";
-        return result;
-    }
-
-    // Phase 3: Receive remaining body
     size_t body_start = header_end + 4;
 
-    // Prevent integer overflow when calculating the expected request size
-    if (content_length > request.max_size() - body_start) {
-        result.status_code = 400;
-        result.status_message = "Bad Request";
-        return result;
-    }
+    // Common receive operation used by both framing methods
+    auto receiveMore = [&]() -> bool {
+        while (true) {
+            auto remaining =
+                request_deadline - std::chrono::steady_clock::now();
 
-    size_t expected_size = body_start + content_length;
-
-    while (request.size() < expected_size) {
-        // Calculate remaining time before the total request deadline
-        auto remaining = request_deadline - std::chrono::steady_clock::now();
-
-        if (remaining <= std::chrono::steady_clock::duration::zero()) {
-            result.status_code = 408;
-            result.status_message = "Request Timeout";
-            return result;
-        }
-
-        auto remaining_us =
-            std::chrono::ceil<std::chrono::microseconds>(remaining).count();
-
-        timeval timeout{};
-        timeout.tv_sec = remaining_us / 1'000'000;
-        timeout.tv_usec = remaining_us % 1'000'000;
-
-        // Make recv() wait only for the time remaining in the total deadline
-        if (setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == -1) {
-            perror("setsockopt SO_RCVTIMEO");
-            result.transport_error = true;
-            return result;
-        }
-
-        ssize_t bytes_received = recv(client_fd, buffer, sizeof(buffer), 0);
-
-        if (bytes_received == -1) {
-            if (errno == EINTR) continue;
-
-            // Client forcibly reset the TCP connection
-            if (errno == ECONNRESET) {
-                result.transport_error = true;
-                return result;
-            }
-
-            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            if (remaining <= std::chrono::steady_clock::duration::zero()) {
                 result.status_code = 408;
                 result.status_message = "Request Timeout";
+                return false;
+            }
+
+            auto remaining_us =
+                std::chrono::ceil<std::chrono::microseconds>(remaining).count();
+
+            timeval timeout{};
+            timeout.tv_sec = remaining_us / 1'000'000;
+            timeout.tv_usec = remaining_us % 1'000'000;
+
+            if (setsockopt(
+                    client_fd,
+                    SOL_SOCKET,
+                    SO_RCVTIMEO,
+                    &timeout,
+                    sizeof(timeout)
+                ) == -1) {
+
+                perror("setsockopt SO_RCVTIMEO");
+                result.transport_error = true;
+                return false;
+            }
+
+            ssize_t bytes_received = recv(client_fd, buffer, sizeof(buffer), 0);
+
+            if (bytes_received == -1) {
+                if (errno == EINTR) continue;
+
+                if (errno == ECONNRESET) {
+                    result.transport_error = true;
+                    return false;
+                }
+
+                if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                    result.status_code = 408;
+                    result.status_message = "Request Timeout";
+                    return false;
+                }
+
+                perror("recv");
+                result.transport_error = true;
+                return false;
+            }
+
+            if (bytes_received == 0) {
+                result.status_code = 400;
+                result.status_message = "Bad Request";
+                return false;
+            }
+
+            request.append(buffer, bytes_received);
+            return true;
+        }
+    };
+
+    // Phase 3: Receive the request body
+    if (framing.type == BodyFraming::ContentLength) {
+
+        size_t content_length = framing.content_length;
+
+        result.content_length = content_length;
+
+        if (content_length > config.max_body_size) {
+            result.status_code = 413;
+            result.status_message = "Content Too Large";
+            return result;
+        }
+
+        if (body_start > request.max_size() ||
+            content_length > request.max_size() - body_start) {
+
+            result.status_code = 400;
+            result.status_message = "Bad Request";
+            return result;
+        }
+
+        size_t expected_size = body_start + content_length;
+
+        while (request.size() < expected_size) {
+            if (!receiveMore()) return result;
+        }
+
+        result.body = request.substr(body_start, content_length);
+
+        // Preserve bytes belonging to subsequent pipelined requests
+        if (request.size() > expected_size) {
+            pending_data = request.substr(expected_size);
+            request.resize(expected_size);
+        }
+
+    } else {
+
+        // Chunked body: keep receiving until the decoder finds its terminator
+        std::string decoded_body;
+        size_t consumed_size = 0;
+        bool incomplete = false;
+
+        while (true) {
+            std::string encoded_body = request.substr(body_start);
+
+            bool decoded = decodeChunkedBody(
+                encoded_body,
+                decoded_body,
+                config.max_body_size,
+                consumed_size,
+                incomplete,
+                result.status_code,
+                result.status_message
+            );
+
+            if (decoded) break;
+
+            if (!incomplete) {
                 return result;
             }
 
-            perror("recv");
-            result.transport_error = true;
-            return result;
+            if (!receiveMore()) return result;
         }
 
-        if (bytes_received == 0) {
-            // Client disconnected before completing the request body
-            if (!request.empty()) {
-                result.status_code = 400;
-                result.status_message = "Bad Request";
-            }
-            return result;
+        result.body = std::move(decoded_body);
+        result.content_length = result.body.size();
+
+        // Preserve any bytes following the completed chunked body
+        size_t expected_size = body_start + consumed_size;
+
+        if (request.size() > expected_size) {
+            pending_data = request.substr(expected_size);
+            request.resize(expected_size);
         }
-
-        request.append(buffer, bytes_received);
-    }
-
-    //Preserve any bytes beyond this request for the next readRequest() call
-    if(request.size() > expected_size){
-        pending_data = request.substr(expected_size);
-        request.resize(expected_size);
     }
 
     return result;

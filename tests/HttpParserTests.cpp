@@ -405,3 +405,589 @@ TEST(HttpParserTests, RejectsMultipleSpacesInRequestLine) {
 
     EXPECT_FALSE(request.valid);
 }
+
+// Test 26: Accept valid chunked Transfer-Encoding
+TEST(HttpParserTests, AcceptsChunkedTransferEncoding) {
+    std::string request =
+        "POST /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Transfer-Encoding: chunked\r\n"
+        "\r\n";
+
+    RequestFraming framing;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = extractRequestFraming(
+        request,
+        request.find("\r\n\r\n"),
+        framing,
+        status_code,
+        status_message
+    );
+
+    EXPECT_TRUE(result);
+    EXPECT_EQ(framing.type, BodyFraming::Chunked);
+    EXPECT_EQ(status_code, 0);
+}
+
+// Test 27: Reject duplicate Transfer-Encoding headers
+TEST(HttpParserTests, RejectsDuplicateTransferEncoding) {
+    std::string request =
+        "POST /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Transfer-Encoding: chunked\r\n"
+        "Transfer-Encoding: chunked\r\n"
+        "\r\n";
+
+    RequestFraming framing;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = extractRequestFraming(
+        request,
+        request.find("\r\n\r\n"),
+        framing,
+        status_code,
+        status_message
+    );
+
+    EXPECT_FALSE(result);
+    EXPECT_EQ(status_code, 400);
+}
+
+// Test 28: Reject Content-Length combined with Transfer-Encoding
+TEST(HttpParserTests, RejectsConflictingRequestFraming) {
+    std::string request =
+        "POST /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Content-Length: 5\r\n"
+        "Transfer-Encoding: chunked\r\n"
+        "\r\n";
+
+    RequestFraming framing;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = extractRequestFraming(
+        request,
+        request.find("\r\n\r\n"),
+        framing,
+        status_code,
+        status_message
+    );
+
+    EXPECT_FALSE(result);
+    EXPECT_EQ(status_code, 400);
+}
+
+// Test 29: Reject unsupported transfer coding
+TEST(HttpParserTests, RejectsUnsupportedTransferEncoding) {
+    std::string request =
+        "POST /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Transfer-Encoding: gzip\r\n"
+        "\r\n";
+
+    RequestFraming framing;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = extractRequestFraming(
+        request,
+        request.find("\r\n\r\n"),
+        framing,
+        status_code,
+        status_message
+    );
+
+    EXPECT_FALSE(result);
+    EXPECT_EQ(status_code, 501);
+}
+
+// Test 30: Decode a single chunk
+TEST(HttpParserTests, DecodesSingleChunk) {
+    std::string encoded = "5\r\nHello\r\n0\r\n\r\n";
+
+    std::string decoded;
+    size_t consumed_size = 0;
+    bool incomplete = false;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = decodeChunkedBody(
+        encoded, decoded, 1024, consumed_size, incomplete,
+        status_code, status_message
+    );
+
+    EXPECT_TRUE(result);
+    EXPECT_EQ(decoded, "Hello");
+    EXPECT_EQ(consumed_size, encoded.size());
+    EXPECT_EQ(status_code, 0);
+}
+
+// Test 31: Decode multiple chunks
+TEST(HttpParserTests, DecodesMultipleChunks) {
+    std::string encoded =
+        "5\r\nHello\r\n"
+        "6\r\n World\r\n"
+        "0\r\n\r\n";
+
+    std::string decoded;
+    size_t consumed_size = 0;
+    bool incomplete = false;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = decodeChunkedBody(
+        encoded, decoded, 1024, consumed_size, incomplete,
+        status_code, status_message
+    );
+
+    EXPECT_TRUE(result);
+    EXPECT_EQ(decoded, "Hello World");
+    EXPECT_EQ(consumed_size, encoded.size());
+}
+
+// Test 32: Decode empty chunked body
+TEST(HttpParserTests, DecodesEmptyChunkedBody) {
+    std::string encoded = "0\r\n\r\n";
+
+    std::string decoded;
+    size_t consumed_size = 0;
+    bool incomplete = false;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = decodeChunkedBody(
+        encoded, decoded, 1024, consumed_size, incomplete,
+        status_code, status_message
+    );
+
+    EXPECT_TRUE(result);
+    EXPECT_TRUE(decoded.empty());
+    EXPECT_EQ(consumed_size, encoded.size());
+}
+
+// Test 33: Reject invalid chunk size
+TEST(HttpParserTests, RejectsInvalidChunkSize) {
+    std::string encoded = "XYZ\r\nHello\r\n0\r\n\r\n";
+
+    std::string decoded;
+    size_t consumed_size = 0;
+    bool incomplete = false;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = decodeChunkedBody(
+        encoded, decoded, 1024, consumed_size, incomplete,
+        status_code, status_message
+    );
+
+    EXPECT_FALSE(result);
+    EXPECT_EQ(status_code, 400);
+}
+
+// Test 34: Reject missing CRLF after chunk data
+TEST(HttpParserTests, RejectsMissingChunkDataCRLF) {
+    std::string encoded = "5\r\nHelloXX0\r\n\r\n";
+
+    std::string decoded;
+    size_t consumed_size = 0;
+    bool incomplete = false;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = decodeChunkedBody(
+        encoded, decoded, 1024, consumed_size, incomplete,
+        status_code, status_message
+    );
+
+    EXPECT_FALSE(result);
+    EXPECT_EQ(status_code, 400);
+}
+
+// Test 35: Reject decoded body exceeding maximum size
+TEST(HttpParserTests, RejectsChunkedBodyExceedingLimit) {
+    std::string encoded = "5\r\nHello\r\n0\r\n\r\n";
+
+    std::string decoded;
+    size_t consumed_size = 0;
+    bool incomplete = false;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = decodeChunkedBody(
+        encoded, decoded, 4, consumed_size, incomplete,
+        status_code, status_message
+    );
+
+    EXPECT_FALSE(result);
+    EXPECT_EQ(status_code, 413);
+}
+
+
+// Test 36: Incomplete chunk-size line should request more data
+TEST(HttpParserTests, DetectsIncompleteChunkSizeLine) {
+    std::string encoded = "5\r";
+
+    std::string decoded;
+    size_t consumed_size = 0;
+    bool incomplete = false;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = decodeChunkedBody(
+        encoded, decoded, 1024, consumed_size, incomplete,
+        status_code, status_message
+    );
+
+    EXPECT_FALSE(result);
+    EXPECT_TRUE(incomplete);
+    EXPECT_EQ(status_code, 0);
+}
+
+// Test 37: Incomplete chunk data should request more data
+TEST(HttpParserTests, DetectsIncompleteChunkData) {
+    std::string encoded = "5\r\nHel";
+
+    std::string decoded;
+    size_t consumed_size = 0;
+    bool incomplete = false;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = decodeChunkedBody(
+        encoded, decoded, 1024, consumed_size, incomplete,
+        status_code, status_message
+    );
+
+    EXPECT_FALSE(result);
+    EXPECT_TRUE(incomplete);
+    EXPECT_EQ(status_code, 0);
+}
+
+// Test 38: Incomplete terminating chunk should request more data
+TEST(HttpParserTests, DetectsIncompleteTerminatingChunk) {
+    std::string encoded = "5\r\nHello\r\n0\r\n";
+
+    std::string decoded;
+    size_t consumed_size = 0;
+    bool incomplete = false;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = decodeChunkedBody(
+        encoded, decoded, 1024, consumed_size, incomplete,
+        status_code, status_message
+    );
+
+    EXPECT_FALSE(result);
+    EXPECT_TRUE(incomplete);
+    EXPECT_EQ(status_code, 0);
+}
+
+
+// Test 39: Accept a chunk with a valid extension
+TEST(HttpParserTests, DecodesChunkWithExtension) {
+    std::string encoded = "5;name=value\r\nHello\r\n0\r\n\r\n";
+
+    std::string decoded;
+    size_t consumed_size = 0;
+    bool incomplete = false;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = decodeChunkedBody(
+        encoded, decoded, 1024, consumed_size, incomplete,
+        status_code, status_message
+    );
+
+    EXPECT_TRUE(result);
+    EXPECT_EQ(decoded, "Hello");
+    EXPECT_EQ(consumed_size, encoded.size());
+}
+
+// Test 40: Accept multiple chunk extensions
+TEST(HttpParserTests, DecodesChunkWithMultipleExtensions) {
+    std::string encoded = "5;name=value;type=text\r\nHello\r\n0\r\n\r\n";
+
+    std::string decoded;
+    size_t consumed_size = 0;
+    bool incomplete = false;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = decodeChunkedBody(
+        encoded, decoded, 1024, consumed_size, incomplete,
+        status_code, status_message
+    );
+
+    EXPECT_TRUE(result);
+    EXPECT_EQ(decoded, "Hello");
+    EXPECT_EQ(consumed_size, encoded.size());
+}
+
+// Test 41: Reject an invalid hexadecimal chunk size with an extension
+TEST(HttpParserTests, RejectsInvalidChunkSizeWithExtension) {
+    std::string encoded = "XYZ;name=value\r\nHello\r\n0\r\n\r\n";
+
+    std::string decoded;
+    size_t consumed_size = 0;
+    bool incomplete = false;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = decodeChunkedBody(
+        encoded, decoded, 1024, consumed_size, incomplete,
+        status_code, status_message
+    );
+
+    EXPECT_FALSE(result);
+    EXPECT_FALSE(incomplete);
+    EXPECT_EQ(status_code, 400);
+}
+
+
+// Test 42: Accept a valid trailer field
+TEST(HttpParserTests, DecodesChunkedBodyWithTrailer) {
+    std::string encoded =
+        "5\r\nHello\r\n"
+        "0\r\n"
+        "X-Checksum: abc123\r\n"
+        "\r\n";
+
+    std::string decoded;
+    size_t consumed_size = 0;
+    bool incomplete = false;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = decodeChunkedBody(
+        encoded, decoded, 1024, consumed_size, incomplete,
+        status_code, status_message
+    );
+
+    EXPECT_TRUE(result);
+    EXPECT_EQ(decoded, "Hello");
+    EXPECT_EQ(consumed_size, encoded.size());
+}
+
+// Test 43: Accept multiple trailer fields
+TEST(HttpParserTests, DecodesChunkedBodyWithMultipleTrailers) {
+    std::string encoded =
+        "5\r\nHello\r\n"
+        "0\r\n"
+        "X-Checksum: abc123\r\n"
+        "X-Source: test\r\n"
+        "\r\n";
+
+    std::string decoded;
+    size_t consumed_size = 0;
+    bool incomplete = false;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = decodeChunkedBody(
+        encoded, decoded, 1024, consumed_size, incomplete,
+        status_code, status_message
+    );
+
+    EXPECT_TRUE(result);
+    EXPECT_EQ(decoded, "Hello");
+    EXPECT_EQ(consumed_size, encoded.size());
+}
+
+// Test 44: Reject Content-Length in trailers
+TEST(HttpParserTests, RejectsContentLengthTrailer) {
+    std::string encoded =
+        "0\r\n"
+        "Content-Length: 5\r\n"
+        "\r\n";
+
+    std::string decoded;
+    size_t consumed_size = 0;
+    bool incomplete = false;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = decodeChunkedBody(
+        encoded, decoded, 1024, consumed_size, incomplete,
+        status_code, status_message
+    );
+
+    EXPECT_FALSE(result);
+    EXPECT_FALSE(incomplete);
+    EXPECT_EQ(status_code, 400);
+}
+
+// Test 45: Reject Transfer-Encoding in trailers
+TEST(HttpParserTests, RejectsTransferEncodingTrailer) {
+    std::string encoded =
+        "0\r\n"
+        "Transfer-Encoding: chunked\r\n"
+        "\r\n";
+
+    std::string decoded;
+    size_t consumed_size = 0;
+    bool incomplete = false;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = decodeChunkedBody(
+        encoded, decoded, 1024, consumed_size, incomplete,
+        status_code, status_message
+    );
+
+    EXPECT_FALSE(result);
+    EXPECT_FALSE(incomplete);
+    EXPECT_EQ(status_code, 400);
+}
+
+// Test 46: Reject Host in trailers
+TEST(HttpParserTests, RejectsHostTrailer) {
+    std::string encoded =
+        "0\r\n"
+        "Host: localhost\r\n"
+        "\r\n";
+
+    std::string decoded;
+    size_t consumed_size = 0;
+    bool incomplete = false;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = decodeChunkedBody(
+        encoded, decoded, 1024, consumed_size, incomplete,
+        status_code, status_message
+    );
+
+    EXPECT_FALSE(result);
+    EXPECT_FALSE(incomplete);
+    EXPECT_EQ(status_code, 400);
+}
+
+// Test 47: Reject malformed trailer fields
+TEST(HttpParserTests, RejectsMalformedTrailerField) {
+    std::string encoded =
+        "0\r\n"
+        "InvalidTrailerWithoutColon\r\n"
+        "\r\n";
+
+    std::string decoded;
+    size_t consumed_size = 0;
+    bool incomplete = false;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = decodeChunkedBody(
+        encoded, decoded, 1024, consumed_size, incomplete,
+        status_code, status_message
+    );
+
+    EXPECT_FALSE(result);
+    EXPECT_FALSE(incomplete);
+    EXPECT_EQ(status_code, 400);
+}
+
+
+// Test 48: A partial CRLF after the zero chunk is incomplete
+TEST(HttpParserTests, DetectsIncompleteZeroChunkTerminator) {
+    std::string encoded = "0\r\n\r";
+
+    std::string decoded;
+    size_t consumed_size = 0;
+    bool incomplete = false;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = decodeChunkedBody(
+        encoded, decoded, 1024, consumed_size, incomplete,
+        status_code, status_message
+    );
+
+    EXPECT_FALSE(result);
+    EXPECT_TRUE(incomplete);
+    EXPECT_EQ(status_code, 0);
+}
+
+// Test 49: A bare LF cannot begin the zero-chunk terminator or a trailer
+TEST(HttpParserTests, RejectsBareLFAfterZeroChunk) {
+    std::string encoded = "0\r\n\n";
+
+    std::string decoded;
+    size_t consumed_size = 0;
+    bool incomplete = false;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = decodeChunkedBody(
+        encoded, decoded, 1024, consumed_size, incomplete,
+        status_code, status_message
+    );
+
+    EXPECT_FALSE(result);
+    EXPECT_FALSE(incomplete);
+    EXPECT_EQ(status_code, 400);
+}
+
+
+// Test 50: A partial CRLF after chunk data is incomplete
+TEST(HttpParserTests, DetectsIncompleteChunkDataTerminator) {
+    std::string encoded = "5\r\nHello\r";
+
+    std::string decoded;
+    size_t consumed_size = 0;
+    bool incomplete = false;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = decodeChunkedBody(
+        encoded, decoded, 1024, consumed_size, incomplete,
+        status_code, status_message
+    );
+
+    EXPECT_FALSE(result);
+    EXPECT_TRUE(incomplete);
+    EXPECT_EQ(status_code, 0);
+}
+
+// Test 51: A bare LF after chunk data is malformed
+TEST(HttpParserTests, RejectsBareLFAfterChunkData) {
+    std::string encoded = "5\r\nHello\n";
+
+    std::string decoded;
+    size_t consumed_size = 0;
+    bool incomplete = false;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = decodeChunkedBody(
+        encoded, decoded, 1024, consumed_size, incomplete,
+        status_code, status_message
+    );
+
+    EXPECT_FALSE(result);
+    EXPECT_FALSE(incomplete);
+    EXPECT_EQ(status_code, 400);
+}
+
+// Test 52: An invalid byte after chunk data is malformed
+TEST(HttpParserTests, RejectsInvalidChunkDataTerminator) {
+    std::string encoded = "5\r\nHelloX";
+
+    std::string decoded;
+    size_t consumed_size = 0;
+    bool incomplete = false;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = decodeChunkedBody(
+        encoded, decoded, 1024, consumed_size, incomplete,
+        status_code, status_message
+    );
+
+    EXPECT_FALSE(result);
+    EXPECT_FALSE(incomplete);
+    EXPECT_EQ(status_code, 400);
+}
