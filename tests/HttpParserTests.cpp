@@ -1,8 +1,8 @@
-
 #include <gtest/gtest.h>
 #include "http/HttpParser.hpp"
 
 #include <string>
+#include <vector>
 
 // Test 1: Valid HTTP GET request
 TEST(HttpParserTests, ParsesValidGetRequest) {
@@ -990,4 +990,200 @@ TEST(HttpParserTests, RejectsInvalidChunkDataTerminator) {
     EXPECT_FALSE(result);
     EXPECT_FALSE(incomplete);
     EXPECT_EQ(status_code, 400);
+}
+
+// Test 53: Accept a quoted chunk extension value
+TEST(HttpParserTests, DecodesChunkWithQuotedExtension) {
+    std::string encoded = "5;name=\"hello world\"\r\nHello\r\n0\r\n\r\n";
+
+    std::string decoded;
+    size_t consumed_size = 0;
+    bool incomplete = false;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = decodeChunkedBody(
+        encoded, decoded, 1024, consumed_size, incomplete,
+        status_code, status_message
+    );
+
+    EXPECT_TRUE(result);
+    EXPECT_EQ(decoded, "Hello");
+}
+
+// Test 54: Reject an empty chunk extension name
+TEST(HttpParserTests, RejectsEmptyChunkExtensionName) {
+    std::string encoded = "5;=value\r\nHello\r\n0\r\n\r\n";
+
+    std::string decoded;
+    size_t consumed_size = 0;
+    bool incomplete = false;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = decodeChunkedBody(
+        encoded, decoded, 1024, consumed_size, incomplete,
+        status_code, status_message
+    );
+
+    EXPECT_FALSE(result);
+    EXPECT_FALSE(incomplete);
+    EXPECT_EQ(status_code, 400);
+}
+
+// Test 55: Reject a chunk extension with a missing value
+TEST(HttpParserTests, RejectsMissingChunkExtensionValue) {
+    std::string encoded = "5;name=\r\nHello\r\n0\r\n\r\n";
+
+    std::string decoded;
+    size_t consumed_size = 0;
+    bool incomplete = false;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = decodeChunkedBody(
+        encoded, decoded, 1024, consumed_size, incomplete,
+        status_code, status_message
+    );
+
+    EXPECT_FALSE(result);
+    EXPECT_FALSE(incomplete);
+    EXPECT_EQ(status_code, 400);
+}
+
+// Test 56: Reject an unterminated quoted extension value
+TEST(HttpParserTests, RejectsUnterminatedQuotedChunkExtension) {
+    std::string encoded = "5;name=\"hello\r\nHello\r\n0\r\n\r\n";
+
+    std::string decoded;
+    size_t consumed_size = 0;
+    bool incomplete = false;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = decodeChunkedBody(
+        encoded, decoded, 1024, consumed_size, incomplete,
+        status_code, status_message
+    );
+
+    EXPECT_FALSE(result);
+    EXPECT_FALSE(incomplete);
+    EXPECT_EQ(status_code, 400);
+}
+
+// Test 57: Reject an invalid unquoted extension value
+TEST(HttpParserTests, RejectsInvalidUnquotedChunkExtensionValue) {
+    std::string encoded = "5;name=hello@world\r\nHello\r\n0\r\n\r\n";
+
+    std::string decoded;
+    size_t consumed_size = 0;
+    bool incomplete = false;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = decodeChunkedBody(
+        encoded, decoded, 1024, consumed_size, incomplete,
+        status_code, status_message
+    );
+
+    EXPECT_FALSE(result);
+    EXPECT_FALSE(incomplete);
+    EXPECT_EQ(status_code, 400);
+}
+
+// Test 58: Reject malformed chunk-size lines
+TEST(HttpParserTests, RejectsMalformedChunkSizeLines) {
+    const std::vector<std::string> invalid_lines = {
+        "",       // Empty chunk size
+        " 5",     // Leading whitespace
+        "5 ",     // Trailing whitespace
+        "+5",     // Leading plus sign
+        "0x5",    // Hexadecimal prefix not permitted
+        "5:bad",  // Invalid delimiter
+        "5,abc"   // Invalid delimiter
+    };
+
+    for (const auto& line : invalid_lines) {
+        std::string encoded = line + "\r\n";
+
+        std::string decoded;
+        size_t consumed_size = 0;
+        bool incomplete = false;
+        int status_code = 0;
+        std::string status_message;
+
+        bool result = decodeChunkedBody(
+            encoded, decoded, 1024, consumed_size, incomplete,
+            status_code, status_message
+        );
+
+        EXPECT_FALSE(result) << "Input: " << line;
+        EXPECT_FALSE(incomplete) << "Input: " << line;
+        EXPECT_EQ(status_code, 400) << "Input: " << line;
+    }
+}
+
+// Test 59: Accept chunked body exactly at maximum size
+TEST(HttpParserTests, AcceptsChunkedBodyAtExactLimit) {
+    std::string encoded = "5\r\nHello\r\n0\r\n\r\n";
+
+    std::string decoded;
+    size_t consumed_size = 0;
+    bool incomplete = false;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = decodeChunkedBody(
+        encoded, decoded, 5, consumed_size, incomplete,
+        status_code, status_message
+    );
+
+    EXPECT_TRUE(result);
+    EXPECT_EQ(decoded, "Hello");
+    EXPECT_EQ(status_code, 0);
+}
+
+// Test 60: Accept multiple chunks whose combined size equals the limit
+TEST(HttpParserTests, AcceptsMultipleChunksAtExactLimit) {
+    std::string encoded =
+        "2\r\nHe\r\n"
+        "3\r\nllo\r\n"
+        "0\r\n\r\n";
+
+    std::string decoded;
+    size_t consumed_size = 0;
+    bool incomplete = false;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = decodeChunkedBody(
+        encoded, decoded, 5, consumed_size, incomplete,
+        status_code, status_message
+    );
+
+    EXPECT_TRUE(result);
+    EXPECT_EQ(decoded, "Hello");
+    EXPECT_EQ(status_code, 0);
+}
+
+// Test 61: Reject multiple chunks exceeding the combined size limit
+TEST(HttpParserTests, RejectsMultipleChunksExceedingLimit) {
+    std::string encoded =
+        "2\r\nHe\r\n"
+        "4\r\nllow\r\n"
+        "0\r\n\r\n";
+
+    std::string decoded;
+    size_t consumed_size = 0;
+    bool incomplete = false;
+    int status_code = 0;
+    std::string status_message;
+
+    bool result = decodeChunkedBody(
+        encoded, decoded, 5, consumed_size, incomplete,
+        status_code, status_message
+    );
+
+    EXPECT_FALSE(result);
+    EXPECT_EQ(status_code, 413);
 }

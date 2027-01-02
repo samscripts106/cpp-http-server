@@ -3392,3 +3392,151 @@ TEST_F(ServerIntegrationTests, WaitsForActiveClientBeforeShutdown) {
     EXPECT_TRUE(WIFEXITED(status));
     EXPECT_EQ(WEXITSTATUS(status), 0);
 }
+
+// Test 61: Verify the server handles fragmented chunked request delivery
+TEST_F(ServerIntegrationTests, HandlesFragmentedChunkedRequest) {
+    int client_fd = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_NE(client_fd, -1);
+
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(8080);
+    inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+
+    ASSERT_EQ(
+        connect(client_fd, reinterpret_cast<sockaddr*>(&address),
+                sizeof(address)),
+        0
+    );
+
+    // Split the request across multiple TCP writes.
+    std::vector<std::string> fragments = {
+        "POST /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Transfer-Encoding: chunked\r\n"
+        "Connection: close\r\n"
+        "\r\n",
+
+        "5",
+
+        "\r\nHe",
+
+        "llo\r\n",
+
+        "0\r\n",
+
+        "\r\n"
+    };
+
+    for (const auto& fragment : fragments) {
+        size_t total_sent = 0;
+
+        while (total_sent < fragment.size()) {
+            ssize_t sent = send(
+                client_fd,
+                fragment.data() + total_sent,
+                fragment.size() - total_sent,
+                0
+            );
+
+            ASSERT_GT(sent, 0);
+            total_sent += static_cast<size_t>(sent);
+        }
+
+        // Allow the server to process this fragment before sending the next.
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+
+    // Receive the complete response.
+    std::string response;
+    char buffer[1024];
+
+    ssize_t received;
+
+    while ((received = recv(client_fd, buffer, sizeof(buffer), 0)) > 0) {
+        response.append(buffer, received);
+    }
+
+    EXPECT_EQ(received, 0);
+    EXPECT_NE(response.find("200 OK"), std::string::npos);
+    EXPECT_NE(response.find("Received: Hello"), std::string::npos);
+
+    close(client_fd);
+}
+
+// Test 62: Verify pipelined requests following a chunked POST body
+TEST_F(ServerIntegrationTests, HandlesPipelinedRequestsAfterChunkedBody) {
+    int client_fd = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_NE(client_fd, -1);
+
+    sockaddr_in server_address{};
+    server_address.sin_family = AF_INET;
+    server_address.sin_port = htons(8080);
+    server_address.sin_addr.s_addr = inet_addr("127.0.0.1");
+
+    ASSERT_EQ(
+        connect(client_fd,
+                reinterpret_cast<sockaddr*>(&server_address),
+                sizeof(server_address)),
+        0
+    );
+
+    // First request: POST with a chunked body.
+    std::string first_request =
+        "POST /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Transfer-Encoding: chunked\r\n"
+        "\r\n"
+        "5\r\n"
+        "Hello\r\n"
+        "0\r\n"
+        "\r\n";
+
+    // Second request: GET, asking the server to close afterwards.
+    std::string second_request =
+        "GET /hello HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Connection: close\r\n"
+        "\r\n";
+
+    // Send both requests together.
+    std::string combined_request = first_request + second_request;
+
+    size_t total_sent = 0;
+
+    while (total_sent < combined_request.size()) {
+        ssize_t bytes_sent = send(
+            client_fd,
+            combined_request.data() + total_sent,
+            combined_request.size() - total_sent,
+            0
+        );
+
+        ASSERT_GT(bytes_sent, 0);
+        total_sent += static_cast<size_t>(bytes_sent);
+    }
+
+    // Read both responses until the server closes the connection.
+    std::string response;
+    char buffer[1024];
+
+    ssize_t bytes_received;
+
+    while ((bytes_received = recv(client_fd, buffer, sizeof(buffer), 0)) > 0) {
+        response.append(buffer, bytes_received);
+    }
+
+    EXPECT_EQ(bytes_received, 0);
+
+    // Both requests should receive successful responses.
+    size_t first_status = response.find("200 OK");
+    ASSERT_NE(first_status, std::string::npos);
+
+    size_t second_status = response.find("200 OK", first_status + 1);
+    EXPECT_NE(second_status, std::string::npos);
+
+    EXPECT_NE(response.find("Received: Hello"), std::string::npos);
+    EXPECT_NE(response.find("Hello there!"), std::string::npos);
+
+    close(client_fd);
+}

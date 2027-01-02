@@ -35,6 +35,141 @@ bool isValidHeaderValue (const std::string& value){
     return true; // All characters are valid
 }
 
+// Validate HTTP chunk extensions.
+// Grammar: ;name[=value] with optional whitespace around separators.
+bool isValidChunkExtensions(const std::string& extensions) {
+    size_t position = 0;
+
+    while (position < extensions.size()) {
+
+        // Every extension must begin with a semicolon.
+        if (extensions[position] != ';') {
+            return false;
+        }
+
+        position++;
+
+        // Skip optional whitespace.
+        while (position < extensions.size() &&
+               (extensions[position] == ' ' ||
+                extensions[position] == '\t')) {
+            position++;
+        }
+
+        // Extract extension name.
+        size_t name_start = position;
+
+        while (position < extensions.size() &&
+               extensions[position] != '=' &&
+               extensions[position] != ';' &&
+               extensions[position] != ' ' &&
+               extensions[position] != '\t') {
+            position++;
+        }
+
+        std::string name = extensions.substr(
+            name_start, position - name_start
+        );
+
+        if (!isValidHeaderName(name)) {
+            return false;
+        }
+
+        // Skip optional whitespace before '=' or next extension.
+        while (position < extensions.size() &&
+               (extensions[position] == ' ' ||
+                extensions[position] == '\t')) {
+            position++;
+        }
+
+        // Extension value is optional.
+        if (position < extensions.size() &&
+            extensions[position] == '=') {
+
+            position++;
+
+            while (position < extensions.size() &&
+                   (extensions[position] == ' ' ||
+                    extensions[position] == '\t')) {
+                position++;
+            }
+
+            if (position >= extensions.size()) {
+                return false;
+            }
+
+            if (extensions[position] == '"') {
+
+                // Parse a quoted-string value.
+                position++;
+                bool closed = false;
+
+                while (position < extensions.size()) {
+                    unsigned char c = extensions[position++];
+
+                    if (c == '"') {
+                        closed = true;
+                        break;
+                    }
+
+                    if (c == '\\') {
+                        if (position >= extensions.size()) {
+                            return false;
+                        }
+
+                        unsigned char escaped = extensions[position++];
+
+                        if (escaped < 32 || escaped == 127) {
+                            return false;
+                        }
+                    }
+                    else if ((c < 32 && c != '\t') ||
+                             c == 127 || c == '"') {
+                        return false;
+                    }
+                }
+
+                if (!closed) {
+                    return false;
+                }
+            }
+            else {
+                // Parse an unquoted token value.
+                size_t value_start = position;
+
+                while (position < extensions.size() &&
+                       extensions[position] != ';' &&
+                       extensions[position] != ' ' &&
+                       extensions[position] != '\t') {
+                    position++;
+                }
+
+                std::string value = extensions.substr(
+                    value_start, position - value_start
+                );
+
+                if (!isValidHeaderName(value)) {
+                    return false;
+                }
+            }
+        }
+
+        // Skip optional whitespace before another extension.
+        while (position < extensions.size() &&
+               (extensions[position] == ' ' ||
+                extensions[position] == '\t')) {
+            position++;
+        }
+
+        if (position < extensions.size() &&
+            extensions[position] != ';') {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 bool extractRequestFraming(
     const std::string& request,
     size_t header_end,
@@ -246,10 +381,18 @@ bool decodeChunkedBody(
             line_end - position
         );
 
-        // Ignore chunk extensions for now
+        // Validate chunk extensions before parsing the chunk size.
         size_t extension_pos = size_line.find(';');
 
         if (extension_pos != std::string::npos) {
+            std::string extensions = size_line.substr(extension_pos);
+
+            if (!isValidChunkExtensions(extensions)) {
+                status_code = 400;
+                status_message = "Bad Request";
+                return false;
+            }
+
             size_line = size_line.substr(0, extension_pos);
         }
 
